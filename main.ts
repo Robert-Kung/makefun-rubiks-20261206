@@ -39,6 +39,18 @@ function ml(a, b, c = U8(20)) {
   return c;
 }
 
+function mlLeft(mCube, a, c) {
+  for (let i = 0; i < 8; i++) {
+    const x = a[i];
+    const v = mCube[x & 7] + (x & 24);
+    c[i] = v >= 24 ? v - 24 : v;
+  }
+  for (let i = 8; i < 20; i++) {
+    const x = a[i];
+    c[i] = mCube[(x & 15) + 8] ^ (x & 16);
+  }
+}
+
 function mlEdges(a, b, c) {
   for (let i = 8; i < 20; i++) {
     const x = b[i];
@@ -144,7 +156,10 @@ const R2 = U32(S * E);
 const nC = 64430;
 const fS = U32(nC * 18);
 const P = U8((nC * T + 1) >> 1);
-// 1-bit bitmap for d <= 8 (17.6 MB = 4x smaller L3/dTLB footprint for r1===8!)
+const clMinPr = U8(nC);
+clMinPr.fill(9);
+clMinPr[0] = 0;
+let CL1 = 0, TW1 = 0;
 const B8 = U8((nC * T + 7) >> 3);
 const gp = (x) => (P[x >> 1] >> ((x & 1) << 2)) & 15;
 
@@ -298,6 +313,8 @@ let U2;
         if (((P[x0 >> 1] >> ((x0 & 1) << 2)) & 15) === 9) {
           P[x0 >> 1] ^= xorVal << ((x0 & 1) << 2);
           B8[x0 >>> 3] |= 1 << (x0 & 7);
+          if (clMinPr[c2] > nd) clMinPr[c2] = nd;
+          if (nd === 1) { CL1 = c2; TW1 = t2; }
           if (nd < 7) q1[nl++] = x0;
           const symMask = sY[c2];
           if (symMask > 1) {
@@ -354,6 +371,26 @@ let U2;
   }
 }
 
+
+const rm1Face = U8(16);
+const rm1MoveA = U8(16);
+const rm1MoveB = U8(16);
+{
+  const oF1 = CL1 * 18;
+  const oT1 = TW1 * 18;
+  for (let sy = 0; sy < 16; sy++) {
+    const oS = sy * 18;
+    const ms = [];
+    for (let m = 0; m < 18; m++) {
+      const mc = sM[oS + m];
+      if (tM[oT1 + mc] === 0 && fS[oF1 + mc] < 16) ms.push(m);
+    }
+    if (ms.length !== 2) throw new Error("Expected 2 rm1 moves, got " + ms.length);
+    rm1MoveA[sy] = ms[0];
+    rm1MoveB[sy] = ms[1];
+    rm1Face[sy] = (ms[0] / 3) | 0;
+  }
+}
 const tP1 = PROFILE ? performance.now() : 0;
 
 // === Phase-2 Move Tables, G0 cpMove18/ussMove18, & Exact Pruning Tables ===
@@ -559,30 +596,59 @@ const cubes = [];
       bestMoves: null,
       qCache: new Array(MAX_PL + 1),
       cursor: Array.from({ length: MAX_PL + 1 }, () => [0, 0]),
+      q5Cache: null,
+      cursor5: [0, 0],
     });
   }
 }
 
-// === Search Engine (B8 bitmap + sUTab + r1<=8 guard + tM-first rm=1) ===
+// === Search Engine ===
 const invMove = (m) => m + 2 - (m % 3) * 2;
 const p1Path = U8(20);
 const p2Path = U8(20);
 const cpStack = U16(18);
 const ussStack = U16(18);
 const edgeStack = Array.from({ length: 18 }, () => U8(20));
+const preStack = Array.from({ length: 6 }, () => U8(20));
+const prePath = U8(6);
+const preMvBuf = new Array(5);
 const tmpB = U8(20);
 let validCP = 0;
 let validEdge = 0;
 
 const NM1 = [];
+const NM1_NONG1 = [];
 for (let lf = 0; lf <= 6; lf++) {
   const arr = [];
+  const ng1 = [];
   for (let g = 0; g < 6; g++) {
     if (lf < 6 && (g === lf || g === lf - 3)) continue;
     arr.push(g * 3, g * 3 + 1, g * 3 + 2);
+    if (g % 3 !== 0) ng1.push(g * 3, g * 3 + 2);
   }
   NM1.push(U8(arr.length));
   NM1[lf].set(arr);
+  NM1_NONG1.push(U8(ng1.length));
+  NM1_NONG1[lf].set(ng1);
+}
+
+const NM1_SYM_MC = [];
+const NM1_SYM_M = [];
+const NM1_SYM_G = [];
+for (let sy = 0; sy < 16; sy++) {
+  const oS = sy * 18;
+  for (let lf = 0; lf <= 6; lf++) {
+    const ms = NM1[lf];
+    const mcs = U8(ms.length);
+    const gs = U8(ms.length);
+    for (let i = 0; i < ms.length; i++) {
+      mcs[i] = sM[oS + ms[i]];
+      gs[i] = (ms[i] / 3) | 0;
+    }
+    NM1_SYM_MC.push(mcs);
+    NM1_SYM_M.push(ms);
+    NM1_SYM_G.push(gs);
+  }
 }
 
 const NM2 = [];
@@ -602,11 +668,13 @@ let nRm1 = 0;
 let nLeaf = 0;
 let nLeafPass = 0;
 let nP2 = 0;
+let nPre5 = 0;
 let cost = 0;
 const W_RM1 = 0.5;
 const W_LEAF = 0.6;
 const W_LEAF_PASS = 2.5;
 const W_P2 = 0.4;
+const W_PRE5 = 0.35; // Fused zero-write pl=5 check
 
 let curCube = null;
 let curAx = 0;
@@ -715,26 +783,60 @@ function dfsP1(cl, tw, sy, rm, lf) {
     checkLeaf(lf);
     return;
   }
-  const oF = cl * 18;
-  const oT = tw * 18;
-  const oS = sy * 18;
-  const moves = NM1[lf];
-  const len = moves.length;
   const dp = curD1 - rm;
-
   if (rm === 1) {
     nRm1++;
     cost += W_RM1;
+    const g = rm1Face[sy];
+    if (lf < 6 && (g === lf || g === lf - 3)) return;
+    if (validCP > dp) validCP = dp;
+    if (validEdge > dp) validEdge = dp;
+    p1Path[dp] = rm1MoveA[sy];
+    checkLeaf(g);
+    if (curCube.bestLen <= stopLen || curCube.bestLen <= curD1 + curPl || cost >= curLim) return;
+    if (validCP > dp) validCP = dp;
+    if (validEdge > dp) validEdge = dp;
+    p1Path[dp] = rm1MoveB[sy];
+    checkLeaf(g);
+    return;
+  }
+
+  const oF = cl * 18;
+  const oT = tw * 18;
+  const key = sy * 7 + lf;
+  const mcs = NM1_SYM_MC[key];
+  const ms = NM1_SYM_M[key];
+  const gs = NM1_SYM_G[key];
+  const len = ms.length;
+
+  if (rm === 2) {
+    nInner++;
+    cost += 1;
+    if (cost >= curLim) return;
+    const dp1 = dp + 1;
     for (let i = 0; i < len; i++) {
-      const m = moves[i];
-      const mc = sM[oS + m];
-      if (tM[oT + mc] === 0 && fS[oF + mc] < 16) {
-        if (validCP > dp) validCP = dp;
-        if (validEdge > dp) validEdge = dp;
-        p1Path[dp] = m;
-        checkLeaf((m / 3) | 0);
-        if (curCube.bestLen <= stopLen || curCube.bestLen <= curD1 + curPl || cost >= curLim) return;
-      }
+      const mc = mcs[i];
+      const r = fS[oF + mc];
+      if ((r >>> 4) !== CL1) continue;
+      const s2 = r & 15;
+      if (tC[tM[oT + mc] * 16 + s2] !== TW1) continue;
+      const sy2 = sUTab[(s2 << 4) | sy];
+      const g1 = gs[i];
+      const g2 = rm1Face[sy2];
+      nRm1++;
+      cost += W_RM1;
+      if (g2 === g1 || g2 === g1 - 3) continue;
+      if (validCP > dp) validCP = dp;
+      if (validEdge > dp) validEdge = dp;
+      p1Path[dp] = ms[i];
+      p1Path[dp1] = rm1MoveA[sy2];
+      checkLeaf(g2);
+      if (curCube.bestLen <= stopLen || curCube.bestLen <= curD1 + curPl || cost >= curLim) return;
+      if (validCP > dp1) validCP = dp1;
+      if (validEdge > dp1) validEdge = dp1;
+      p1Path[dp1] = rm1MoveB[sy2];
+      checkLeaf(g2);
+      if (curCube.bestLen <= stopLen || curCube.bestLen <= curD1 + curPl || cost >= curLim) return;
     }
     return;
   }
@@ -743,25 +845,260 @@ function dfsP1(cl, tw, sy, rm, lf) {
   cost += 1;
   if (cost >= curLim) return;
   const r1 = rm - 1;
+  if (r1 <= 6) {
+    for (let i = 0; i < len; i++) {
+      const mc = mcs[i];
+      const r = fS[oF + mc];
+      const c2 = r >>> 4;
+      if (clMinPr[c2] > r1) continue;
+      const s2 = r & 15;
+      const t2 = tC[tM[oT + mc] * 16 + s2];
+      const x = c2 * T + t2;
+      if (x === 0) continue;
+      if (((P[x >> 1] >> ((x & 1) << 2)) & 15) > r1) continue;
+      if (validCP > dp) validCP = dp;
+      if (validEdge > dp) validEdge = dp;
+      p1Path[dp] = ms[i];
+      dfsP1(c2, t2, sUTab[(s2 << 4) | sy], r1, gs[i]);
+      if (curCube.bestLen <= stopLen || curCube.bestLen <= curD1 + curPl || cost >= curLim) return;
+    }
+  } else if (r1 === 7) {
+    for (let i = 0; i < len; i++) {
+      const mc = mcs[i];
+      const r = fS[oF + mc];
+      const c2 = r >>> 4;
+      const s2 = r & 15;
+      const t2 = tC[tM[oT + mc] * 16 + s2];
+      const x = c2 * T + t2;
+      if (x === 0) continue;
+      if (((P[x >> 1] >> ((x & 1) << 2)) & 15) > 7) continue;
+      if (validCP > dp) validCP = dp;
+      if (validEdge > dp) validEdge = dp;
+      p1Path[dp] = ms[i];
+      dfsP1(c2, t2, sUTab[(s2 << 4) | sy], 7, gs[i]);
+      if (curCube.bestLen <= stopLen || curCube.bestLen <= curD1 + curPl || cost >= curLim) return;
+    }
+  } else if (r1 === 8) {
+    for (let i = 0; i < len; i++) {
+      const mc = mcs[i];
+      const r = fS[oF + mc];
+      const c2 = r >>> 4;
+      const s2 = r & 15;
+      const t2 = tC[tM[oT + mc] * 16 + s2];
+      const x = c2 * T + t2;
+      if (x === 0) continue;
+      if ((B8[x >>> 3] & (1 << (x & 7))) === 0) continue;
+      if (validCP > dp) validCP = dp;
+      if (validEdge > dp) validEdge = dp;
+      p1Path[dp] = ms[i];
+      dfsP1(c2, t2, sUTab[(s2 << 4) | sy], 8, gs[i]);
+      if (curCube.bestLen <= stopLen || curCube.bestLen <= curD1 + curPl || cost >= curLim) return;
+    }
+  } else {
+    for (let i = 0; i < len; i++) {
+      const mc = mcs[i];
+      const r = fS[oF + mc];
+      const c2 = r >>> 4;
+      const s2 = r & 15;
+      const t2 = tC[tM[oT + mc] * 16 + s2];
+      if (c2 === 0 && t2 === 0) continue;
+      if (validCP > dp) validCP = dp;
+      if (validEdge > dp) validEdge = dp;
+      p1Path[dp] = ms[i];
+      dfsP1(c2, t2, sUTab[(s2 << 4) | sy], r1, gs[i]);
+      if (curCube.bestLen <= stopLen || curCube.bestLen <= curD1 + curPl || cost >= curLim) return;
+    }
+  }
+}
+
+// Compact lazy cache for pl=5 (pr <= 8 only, sorted by pr descending via buckets, zero re-scan!)
+const p5TmpMeta = [];
+const p5TmpCoord = [];
+for (let p = 0; p <= 8; p++) {
+  p5TmpMeta.push([]);
+  p5TmpCoord.push([]);
+}
+
+function scanPre5(depth, lf, vi) {
+  if (depth === 4) {
+    const a = preStack[4];
+    const moves = NM1_NONG1[lf];
+    const len = moves.length;
+    const basePack = vi | (prePath[0] << 3) | (prePath[1] << 8) | (prePath[2] << 13) | (prePath[3] << 18);
+    // Hoist edge/corner reads from a
+    const a8 = a[8], a9 = a[9], a10 = a[10], a11 = a[11], a12 = a[12], a13 = a[13];
+    const a14 = a[14], a15 = a[15], a16 = a[16], a17 = a[17], a18 = a[18], a19 = a[19];
+    const p8 = (a8 & 15) + 8, f8 = a8 & 16;
+    const p9 = (a9 & 15) + 8, f9 = a9 & 16;
+    const p10 = (a10 & 15) + 8, f10 = a10 & 16;
+    const p11 = (a11 & 15) + 8, f11 = a11 & 16;
+    const p12 = (a12 & 15) + 8, f12 = a12 & 16;
+    const p13 = (a13 & 15) + 8, f13 = a13 & 16;
+    const p14 = (a14 & 15) + 8, f14 = a14 & 16;
+    const p15 = (a15 & 15) + 8, f15 = a15 & 16;
+    const p16 = (a16 & 15) + 8, f16 = a16 & 16;
+    const p17 = (a17 & 15) + 8, f17 = a17 & 16;
+    const p18 = (a18 & 15) + 8, f18 = a18 & 16;
+    const p19 = (a19 & 15) + 8;
+    const c0p = a[0] & 7, c0o = a[0] & 24;
+    const c1p = a[1] & 7, c1o = a[1] & 24;
+    const c2p = a[2] & 7, c2o = a[2] & 24;
+    const c3p = a[3] & 7, c3o = a[3] & 24;
+    const c4p = a[4] & 7, c4o = a[4] & 24;
+    const c5p = a[5] & 7, c5o = a[5] & 24;
+    const c6p = a[6] & 7, c6o = a[6] & 24;
+
+    for (let mi = 0; mi < len; mi++) {
+      nPre5++;
+      cost += 0.36;
+      const m = moves[mi];
+      const mc = M[m];
+      let e, sMask = 0, fMask = 0;
+      e = mc[p8] ^ f8;   sMask = (e & 15) > 7 ? 1 : 0; fMask = e >> 4;
+      e = mc[p9] ^ f9;   sMask = (sMask << 1) | ((e & 15) > 7 ? 1 : 0); fMask = (fMask << 1) | (e >> 4);
+      e = mc[p10] ^ f10; sMask = (sMask << 1) | ((e & 15) > 7 ? 1 : 0); fMask = (fMask << 1) | (e >> 4);
+      e = mc[p11] ^ f11; sMask = (sMask << 1) | ((e & 15) > 7 ? 1 : 0); fMask = (fMask << 1) | (e >> 4);
+      e = mc[p12] ^ f12; sMask = (sMask << 1) | ((e & 15) > 7 ? 1 : 0); fMask = (fMask << 1) | (e >> 4);
+      e = mc[p13] ^ f13; sMask = (sMask << 1) | ((e & 15) > 7 ? 1 : 0); fMask = (fMask << 1) | (e >> 4);
+      e = mc[p14] ^ f14; sMask = (sMask << 1) | ((e & 15) > 7 ? 1 : 0); fMask = (fMask << 1) | (e >> 4);
+      e = mc[p15] ^ f15; sMask = (sMask << 1) | ((e & 15) > 7 ? 1 : 0); fMask = (fMask << 1) | (e >> 4);
+      e = mc[p16] ^ f16; sMask = (sMask << 1) | ((e & 15) > 7 ? 1 : 0); fMask = (fMask << 1) | (e >> 4);
+      e = mc[p17] ^ f17; sMask = (sMask << 1) | ((e & 15) > 7 ? 1 : 0); fMask = (fMask << 1) | (e >> 4);
+      e = mc[p18] ^ f18; sMask = (sMask << 1) | ((e & 15) > 7 ? 1 : 0); fMask = (fMask << 1) | (e >> 4);
+      e = mc[p19];       sMask = (sMask << 1) | ((e & 15) > 7 ? 1 : 0);
+
+      const r0 = R2[sm[sMask] * E + fMask] - 16;
+      const cl = r0 >>> 4;
+      const sy = r0 & 15;
+      let o, twRaw;
+      o = (mc[c0p] + c0o) >> 3; twRaw = o >= 3 ? o - 3 : o;
+      o = (mc[c1p] + c1o) >> 3; twRaw = twRaw * 3 + (o >= 3 ? o - 3 : o);
+      o = (mc[c2p] + c2o) >> 3; twRaw = twRaw * 3 + (o >= 3 ? o - 3 : o);
+      o = (mc[c3p] + c3o) >> 3; twRaw = twRaw * 3 + (o >= 3 ? o - 3 : o);
+      o = (mc[c4p] + c4o) >> 3; twRaw = twRaw * 3 + (o >= 3 ? o - 3 : o);
+      o = (mc[c5p] + c5o) >> 3; twRaw = twRaw * 3 + (o >= 3 ? o - 3 : o);
+      o = (mc[c6p] + c6o) >> 3; twRaw = twRaw * 3 + (o >= 3 ? o - 3 : o);
+      const tw = tC[twRaw * 16 + sy];
+      const idx = cl * T + tw;
+      if ((B8[idx >>> 3] & (1 << (idx & 7))) === 0) continue;
+      const pr = (P[idx >> 1] >> ((idx & 1) << 2)) & 15;
+      p5TmpMeta[pr].push(basePack | (m << 23));
+      p5TmpCoord[pr].push(cl | (tw << 16) | (sy << 28));
+    }
+    return;
+  }
+  const moves = NM1[lf];
+  const len = moves.length;
   for (let i = 0; i < len; i++) {
     const m = moves[i];
-    const mc = sM[oS + m];
-    const r = fS[oF + mc];
-    const c2 = r >>> 4;
-    const s2 = r & 15;
-    const t2 = tC[tM[oT + mc] * 16 + s2];
-    const x = c2 * T + t2;
-    if (x === 0) continue;
-    if (r1 === 8) {
-      if ((B8[x >>> 3] & (1 << (x & 7))) === 0) continue;
-    } else if (r1 < 8) {
-      if (((P[x >> 1] >> ((x & 1) << 2)) & 15) > r1) continue;
+    mlLeft(M[m], preStack[depth], preStack[depth + 1]);
+    prePath[depth] = m;
+    scanPre5(depth + 1, (m / 3) | 0, vi);
+  }
+}
+
+function getQ5(cx) {
+  if (cx.q5Cache) return cx.q5Cache;
+  for (let p = 0; p <= 8; p++) {
+    p5TmpMeta[p].length = 0;
+    p5TmpCoord[p].length = 0;
+  }
+  for (let vi = 0; vi < 6; vi++) {
+    preStack[0].set(cx.views[vi].cc);
+    scanPre5(0, 6, vi);
+  }
+  let total = 0;
+  for (let p = 0; p <= 8; p++) total += p5TmpMeta[p].length;
+  const meta = new Int32Array(total);
+  const coord = new Int32Array(total);
+  const prArr = U8(total);
+  let pos = 0;
+  for (let p = 8; p >= 0; p--) {
+    const ms = p5TmpMeta[p];
+    const cs = p5TmpCoord[p];
+    for (let i = 0; i < ms.length; i++) {
+      meta[pos] = ms[i];
+      coord[pos] = cs[i];
+      prArr[pos] = p;
+      pos++;
     }
-    if (validCP > dp) validCP = dp;
-    if (validEdge > dp) validEdge = dp;
-    p1Path[dp] = m;
-    dfsP1(c2, t2, sUTab[(s2 << 4) | sy], r1, (m / 3) | 0);
-    if (curCube.bestLen <= stopLen || curCube.bestLen <= curD1 + curPl || cost >= curLim) return;
+    ms.length = 0;
+    cs.length = 0;
+  }
+  const q5 = { meta, coord, prArr, len: total };
+  cx.q5Cache = q5;
+  return q5;
+}
+
+const tmp5A = U8(20);
+const tmp5B = U8(20);
+
+function runPl5(cx, targetD1, d2Cap, sL, budget) {
+  if (cx.bestLen <= sL || budget <= 0) return;
+  const cur = cx.cursor5;
+  if (cur[0] > targetD1) return;
+  curCube = cx;
+  curPl = 5;
+  curPreMv = preMvBuf;
+  stopLen = sL;
+  maxD2Allowed = d2Cap;
+  curLim = cost + budget;
+  const q5 = getQ5(cx);
+  const { meta, coord, prArr, len } = q5;
+
+  for (let d1 = Math.max(cur[0], 5); d1 <= targetD1 && cx.bestLen > sL && cx.bestLen > d1 + 5 && cost < curLim; d1++) {
+    curD1 = d1;
+    const startI = d1 === cur[0] ? cur[1] : 0;
+    let completed = true;
+    for (let i = startI; i < len; i++) {
+      const pr = prArr[i];
+      if (pr > d1) continue;
+      if (cx.bestLen <= sL || cx.bestLen <= d1 + 5 || cost >= curLim) {
+        cur[0] = d1;
+        cur[1] = i;
+        completed = false;
+        break;
+      }
+      const pk = meta[i];
+      const vi = pk & 7;
+      const m0 = (pk >>> 3) & 31;
+      const m1 = (pk >>> 8) & 31;
+      const m2 = (pk >>> 13) & 31;
+      const m3 = (pk >>> 18) & 31;
+      const m4 = (pk >>> 23) & 31;
+      const cd = coord[i];
+      const cl = cd & 0xffff;
+      const tw = (cd >>> 16) & 0xfff;
+      const sy = cd >>> 28;
+      const v = cx.views[vi];
+      curAx = v.ax;
+      curInv = v.isInv;
+      mlLeft(M[m0], v.cc, tmp5A);
+      mlLeft(M[m1], tmp5A, tmp5B);
+      mlLeft(M[m2], tmp5B, tmp5A);
+      mlLeft(M[m3], tmp5A, tmp5B);
+      mlLeft(M[m4], tmp5B, edgeStack[0]);
+      cpStack[0] = perm8ToIdx(edgeStack[0], 0);
+      ussStack[0] = gUSS(edgeStack[0]);
+      preMvBuf[0] = m4;
+      preMvBuf[1] = m3;
+      preMvBuf[2] = m2;
+      preMvBuf[3] = m1;
+      preMvBuf[4] = m0;
+      validCP = 0;
+      validEdge = 0;
+      dfsP1(cl, tw, sy, d1, 6);
+      if (cost >= curLim) {
+        cur[0] = d1;
+        cur[1] = i + 1;
+        completed = false;
+        break;
+      }
+    }
+    if (completed) {
+      cur[0] = d1 + 1;
+      cur[1] = 0;
+    }
   }
 }
 
@@ -839,7 +1176,7 @@ function runSlice(cx, pl, targetD1, d2Cap, sL, budget) {
 }
 
 // === Multi-Stage Schedule ===
-const TOTAL_BUDGET = Number(env.MAKEFUN_CAP || 30_000_000);
+const TOTAL_BUDGET = Number(env.MAKEFUN_CAP || 38_000_000);
 
 for (const [pl, maxD1, d2Cap, frac] of [
   [0, 10, 12, 0.02],
@@ -858,40 +1195,73 @@ for (const [pl, maxD1, d2Cap, frac] of [
 }
 
 const SLICES = [
-  // Tier 1: Crush >= 19 FIRST!
-  [19, 4, 8,  10, 17, 0.08],
-  [19, 3, 9,  10, 17, 0.08],
-  [19, 2, 10, 10, 17, 0.06],
-  [19, 1, 11, 10, 17, 0.05],
+  // 1) Fast K=12 on >= 19 (crush all 19-move cubes first)
   [19, 0, 12, 10, 17, 0.04],
-  [19, 4, 9,  9,  18, 0.14],
-  [19, 3, 10, 9,  18, 0.14],
-  [19, 2, 11, 9,  18, 0.10],
-  [19, 1, 12, 9,  18, 0.08],
-  // Tier 2: Attack 18 -> 17
-  [18, 4, 8,  10, 16, 0.07],
-  [18, 3, 9,  10, 16, 0.07],
-  [18, 2, 10, 10, 16, 0.06],
+  [19, 1, 11, 10, 17, 0.04],
+  [19, 2, 10, 10, 17, 0.04],
+  [19, 3, 9,  10, 17, 0.04],
+  [19, 4, 8,  10, 17, 0.04],
+  [19, 5, 7,  10, 17, 0.05],
+  // 2) Fast K=12 on 18 -> 17
+  [18, 0, 12, 10, 16, 0.04],
   [18, 1, 11, 10, 16, 0.04],
-  [18, 4, 9,  9,  17, 0.14],
-  [18, 3, 10, 9,  17, 0.14],
-  [18, 2, 11, 9,  17, 0.10],
-  // Tier 3: Attack 17 -> 16
-  [17, 4, 8,  10, 15, 0.07],
-  [17, 3, 9,  10, 15, 0.07],
-  [17, 2, 10, 10, 15, 0.06],
-  [17, 4, 9,  9,  16, 0.18],
-  [17, 3, 10, 9,  16, 0.18],
-  [17, 2, 11, 9,  16, 0.14],
-  // Tier 4: Leftover budget on 16 -> 15
-  [16, 4, 8,  9,  15, 0.20],
-  [16, 3, 9,  9,  15, 0.20],
-  [16, 2, 10, 9,  15, 0.20],
-  [16, 4, 9,  9,  15, 0.40],
-  [16, 3, 10, 9,  15, 0.40],
+  [18, 2, 10, 10, 16, 0.04],
+  [18, 3, 9,  10, 16, 0.04],
+  [18, 4, 8,  10, 16, 0.04],
+  [18, 5, 7,  10, 16, 0.05],
+  // 3) Fast K=12 on 17 -> 16
+  [17, 0, 12, 10, 15, 0.04],
+  [17, 1, 11, 10, 15, 0.04],
+  [17, 2, 10, 10, 15, 0.04],
+  [17, 3, 9,  10, 15, 0.04],
+  [17, 4, 8,  10, 15, 0.04],
+  // 4) K=13 on >= 19 (finish any stubborn 19)
+  [19, 0, 13, 9,  18, 0.08],
+  [19, 1, 12, 9,  18, 0.07],
+  [19, 2, 11, 9,  18, 0.07],
+  [19, 3, 10, 9,  18, 0.06],
+  [19, 4, 9,  9,  18, 0.06],
+  [19, 5, 8,  9,  18, 0.07],
+  // 5) K=13 Round 1 on 18 -> 17 (balanced across pl=0..5 so none starve!)
+  [18, 0, 13, 9,  17, 0.045],
+  [18, 1, 12, 9,  17, 0.045],
+  [18, 2, 11, 9,  17, 0.045],
+  [18, 3, 10, 9,  17, 0.045],
+  [18, 4, 9,  9,  17, 0.040],
+  [18, 5, 8,  9,  17, 0.045],
+  // 6) K=13 Round 1 on 17 -> 16 (high marginal score +4.7k/step!)
+  [17, 0, 13, 9,  16, 0.040],
+  [17, 1, 12, 9,  16, 0.040],
+  [17, 2, 11, 9,  16, 0.040],
+  [17, 3, 10, 9,  16, 0.040],
+  [17, 4, 9,  9,  16, 0.035],
+  // 7) K=13 Round 2 on 18 -> 17 (finish remaining cursor!)
+  [18, 0, 13, 9,  17, 0.08],
+  [18, 1, 12, 9,  17, 0.08],
+  [18, 2, 11, 9,  17, 0.08],
+  [18, 3, 10, 9,  17, 0.08],
+  [18, 4, 9,  9,  17, 0.06],
+  [18, 5, 8,  9,  17, 0.08],
+  // 8) K=13 Round 2 on 17 -> 16
+  [17, 0, 13, 9,  16, 0.08],
+  [17, 1, 12, 9,  16, 0.08],
+  [17, 2, 11, 9,  16, 0.08],
+  [17, 3, 10, 9,  16, 0.08],
+  [17, 4, 9,  9,  16, 0.06],
+  // 9) Leftover: 16 -> 15 (K=12) then K=14 fallback on 19/18/17
+  [16, 0, 12, 9,  15, 0.05],
+  [16, 1, 11, 9,  15, 0.05],
+  [16, 2, 10, 9,  15, 0.05],
+  [16, 3, 9,  9,  15, 0.05],
+  [16, 4, 8,  9,  15, 0.05],
+  [19, 0, 14, 9,  18, 0.25],
+  [18, 0, 14, 9,  17, 0.25],
+  [17, 0, 14, 9,  16, 0.25],
+  [18, 1, 13, 9,  17, 0.25],
+  [17, 1, 13, 9,  16, 0.25],
 ];
 
-for (const [minL, pl, maxD1, d2Cap, sL, frac] of SLICES) {
+for (const [minL, pl, d1Max, d2Cap, sL, frac] of SLICES) {
   if (cost >= TOTAL_BUDGET) break;
   const targets = cubes.filter((c) => c.bestLen >= minL);
   if (!targets.length) continue;
@@ -900,7 +1270,8 @@ for (const [minL, pl, maxD1, d2Cap, sL, frac] of SLICES) {
   const perCube = Math.min(Math.floor(rem / targets.length), Math.floor(TOTAL_BUDGET * frac));
   for (const cx of targets) {
     if (cost >= TOTAL_BUDGET) break;
-    runSlice(cx, pl, maxD1, d2Cap, sL, perCube);
+    if (pl === 5) runPl5(cx, d1Max, d2Cap, sL, perCube);
+    else runSlice(cx, pl, d1Max, d2Cap, sL, perCube);
   }
 }
 
@@ -925,6 +1296,7 @@ if (PROFILE) {
       nLeaf,
       nLeafPass,
       nP2,
+      nPre5,
       cost: Math.round(cost),
       lens: cubes.map((c) => c.bestLen),
     })
