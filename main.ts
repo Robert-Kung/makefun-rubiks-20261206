@@ -4,6 +4,19 @@ import { performance } from 'node:perf_hooks';
 const PROFILE = process.env.MAKEFUN_PROFILE === '1';
 const tStart = PROFILE ? performance.now() : 0;
 
+// === Shared WebAssembly Linear Memory (~102 MB) ===
+const WASM_PAGES = 1888; // 104 MB
+const wasmMem = new WebAssembly.Memory({ initial: WASM_PAGES, maximum: WASM_PAGES });
+const memBuf = wasmMem.buffer;
+const memU8 = new Uint8Array(memBuf);
+const memU16 = new Uint16Array(memBuf);
+const memI32 = new Int32Array(memBuf);
+let memPtr = 64;
+function allocU8(n) { const o = memPtr; memPtr = (memPtr + n + 7) & ~7; return { off: o, arr: new Uint8Array(memBuf, o, n) }; }
+function allocU16(n) { const o = memPtr; memPtr = (memPtr + n * 2 + 7) & ~7; return { off: o, arr: new Uint16Array(memBuf, o, n) }; }
+function allocI32(n) { const o = memPtr; memPtr = (memPtr + n * 4 + 7) & ~7; return { off: o, arr: new Int32Array(memBuf, o, n) }; }
+
+
 // === Constants & Helpers ===
 const F = 'URFDLB';
 const D = (s) => [...s].map((c) => c.charCodeAt(0) - 48);
@@ -21,7 +34,7 @@ const USS_N = S * FACT4;
 const ID0 = U8(20);
 const UR = D('8D=AC?F:A8E9C;G:@DFB');
 const M = [];
-const sm = U32(4096);
+const _sm = allocI32(4096); const sm = new Uint32Array(memBuf, _sm.off, 4096);
 
 const POP8 = U8(256);
 for (let i = 1; i < 256; i++) POP8[i] = POP8[i >> 1] + (i & 1);
@@ -146,21 +159,21 @@ function gUSS(a) {
 
 const sU = (s, t) => ((s ^ t) & 9) | ((((t > 7 ? -(s >> 1) : s >> 1) + (s & 1 ? -(t >> 1) : t >> 1)) & 3) << 1);
 const si = (s) => ((s & 9) % 9 ? s : s ^ ((s & 2) << 1));
-const sUTab = U8(256);
+const _sUTab = allocU8(256); const sUTab = _sUTab.arr;
 for (let a = 0; a < 16; a++) for (let b = 0; b < 16; b++) sUTab[(a << 4) | b] = sU(a, b);
 
 const sM = U8(16 * 18);
-const tC = U16(T * 16);
-const tM = U16(T * 18);
-const R2 = U32(S * E);
+const _tC = allocU16(T * 16); const tC = _tC.arr;
+const _tM = allocU16(T * 18); const tM = _tM.arr;
+const _R2 = allocI32(S * E); const R2 = new Uint32Array(memBuf, _R2.off, S * E);
 const nC = 64430;
-const fS = U32(nC * 18);
-const P = U8((nC * T + 1) >> 1);
-const clMinPr = U8(nC);
+const _fS = allocI32(nC * 18); const fS = new Uint32Array(memBuf, _fS.off, nC * 18);
+const _P = allocU8((nC * T + 1) >> 1); const P = _P.arr;
+const _clMinPr = allocU8(nC); const clMinPr = _clMinPr.arr;
 clMinPr.fill(9);
 clMinPr[0] = 0;
 let CL1 = 0, TW1 = 0;
-const B8 = U8((nC * T + 7) >> 3);
+const _B8 = allocU8((nC * T + 7) >> 3); const B8 = _B8.arr;
 const gp = (x) => (P[x >> 1] >> ((x & 1) << 2)) & 15;
 
 const AX = [2, 0, 1, 5, 3, 4];
@@ -202,7 +215,7 @@ let U2;
     SY.push(a);
   }
 
-  const cj = (c, s) => {
+  const cj = globalThis._cj = (c, s) => {
     const x = ml(SY[si(s)], ml(c, SY[s]));
     if (s & 1) {
       for (let j = 0; j < 8; j++) x[j] = (x[j] & 7) + (((3 - (x[j] >> 3)) % 3) << 3);
@@ -372,9 +385,9 @@ let U2;
 }
 
 
-const rm1Face = U8(16);
-const rm1MoveA = U8(16);
-const rm1MoveB = U8(16);
+const _rm1Face = allocU8(16); const rm1Face = _rm1Face.arr;
+const _rm1MoveA = allocU8(16); const rm1MoveA = _rm1MoveA.arr;
+const _rm1MoveB = allocU8(16); const rm1MoveB = _rm1MoveB.arr;
 {
   const oF1 = CL1 * 18;
   const oT1 = TW1 * 18;
@@ -396,13 +409,13 @@ const tP1 = PROFILE ? performance.now() : 0;
 // === Phase-2 Move Tables, G0 cpMove18/ussMove18, & Exact Pruning Tables ===
 const P2_MOVES = [0, 1, 2, 4, 7, 9, 10, 11, 13, 16];
 const P2_FACE = P2_MOVES.map((m) => (m / 3) | 0);
-const cpMove18 = U16(FACT8 * 18);
-const ussMove18 = U16(USS_N * 18);
-const cpMove = U16(FACT8 * 10);
-const epMove = U16(FACT8 * 10);
-const spMove = U8(FACT4 * 10);
-const cpSpPrun = U8(FACT8 * FACT4);
-const epSpPrun = U8(FACT8 * FACT4);
+const _cpMove18 = allocU16(FACT8 * 18); const cpMove18 = _cpMove18.arr;
+const _ussMove18 = allocU16(USS_N * 18); const ussMove18 = _ussMove18.arr;
+const _cpMove = allocU16(FACT8 * 10); const cpMove = _cpMove.arr;
+const _epMove = allocU16(FACT8 * 10); const epMove = _epMove.arr;
+const _spMove = allocU8(FACT4 * 10); const spMove = _spMove.arr;
+const _cpSpPrun = allocU8(FACT8 * FACT4); const cpSpPrun = _cpSpPrun.arr;
+const _epSpPrun = allocU8(FACT8 * FACT4); const epSpPrun = _epSpPrun.arr;
 
 function idxToPerm8(idx, out) {
   const used = U8(8);
@@ -527,6 +540,85 @@ function idxToPerm4(idx, out) {
 
 const tP2 = PROFILE ? performance.now() : 0;
 
+// === 3MB Sym16 Corner Pruning Table hCorner (exact 0..9, 10 = >=10) ===
+const tHc0 = PROFILE ? performance.now() : 0;
+const _cpR = allocI32(FACT8); const cpR = _cpR.arr;
+cpR.fill(-1);
+let nCpC = 0;
+const _HC = allocU8((2768 * T + 1) >> 1); const HC = _HC.arr;
+{
+  const cpRep = new Int32Array(2800);
+  const cpSymMask = U16(2800);
+  const c = U8(20);
+  c.set(ID0);
+  for (let cp = 0; cp < FACT8; cp++) {
+    if (cpR[cp] >= 0) continue;
+    const cls = nCpC++;
+    cpRep[cls] = cp;
+    idxToPerm8(cp, c);
+    let mask = 0;
+    for (let s = 0; s < 16; s++) {
+      const z = globalThis._cj(c, si(s));
+      const cp2 = perm8ToIdx(z, 0);
+      if (cp2 === cp) mask |= 1 << s;
+      if (cpR[cp2] < 0) cpR[cp2] = (cls << 4) | s;
+    }
+    cpSymMask[cls] = mask;
+  }
+  const cpCM = new Int32Array(nCpC * 18);
+  for (let cls = 0; cls < nCpC; cls++) {
+    const rep = cpRep[cls];
+    const base = cls * 18;
+    const b18 = rep * 18;
+    for (let m = 0; m < 18; m++) cpCM[base + m] = cpR[cpMove18[b18 + m]];
+  }
+  HC.fill(0x99); // 9 = >=9
+  HC[0] = 0x90;  // 0 -> 0
+  let q0 = U32(1_600_000);
+  let q1 = U32(1_600_000);
+  let ql = 1;
+  q0[0] = 0;
+  for (let d = 0; d < 8; d++) {
+    const nd = d + 1;
+    const xorVal = 9 ^ nd;
+    let nl = 0;
+    for (let i = 0; i < ql; i++) {
+      const u = q0[i];
+      const cl = (u / T) | 0;
+      const tw = u - cl * T;
+      const oC = cl * 18;
+      const oT = tw * 18;
+      for (let m = 0; m < 18; m++) {
+        const r = cpCM[oC + m];
+        const c2 = r >>> 4;
+        const s2 = r & 15;
+        const t2 = tC[tM[oT + m] * 16 + s2];
+        const x0 = c2 * T + t2;
+        if (((HC[x0 >> 1] >> ((x0 & 1) << 2)) & 15) === 9) {
+          HC[x0 >> 1] ^= xorVal << ((x0 & 1) << 2);
+          if (nd < 8) q1[nl++] = x0;
+          const smask = cpSymMask[c2];
+          if (smask > 1) {
+            for (let s = 1; s < 16; s++) {
+              if (smask & (1 << s)) {
+                const xs = c2 * T + tC[t2 * 16 + s];
+                if (((HC[xs >> 1] >> ((xs & 1) << 2)) & 15) === 9) {
+                  HC[xs >> 1] ^= xorVal << ((xs & 1) << 2);
+                  if (nd < 8) q1[nl++] = xs;
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+    const tmp = q0; q0 = q1; q1 = tmp; ql = nl;
+    if (ql === 0) break;
+  }
+}
+const tHc1 = PROFILE ? performance.now() : 0;
+
+
 // === PRE[0..4] + Input Parsing ===
 const MAX_PL = 4;
 const PRE_MV = [[[]]];
@@ -604,11 +696,12 @@ const cubes = [];
 
 // === Search Engine ===
 const invMove = (m) => m + 2 - (m % 3) * 2;
-const p1Path = U8(20);
-const p2Path = U8(20);
-const cpStack = U16(18);
-const ussStack = U16(18);
-const edgeStack = Array.from({ length: 18 }, () => U8(20));
+const _p1Path = allocU8(24); const p1Path = _p1Path.arr;
+const _p2Path = allocU8(24); const p2Path = _p2Path.arr;
+const _cpStack = allocU16(20); const cpStack = _cpStack.arr;
+const _ussStack = allocU16(20); const ussStack = _ussStack.arr;
+const _coStack = allocU16(20); const coStack = _coStack.arr;
+const _edgeStack = allocU8(18 * 24); const edgeStack = Array.from({ length: 18 }, (_, i) => new Uint8Array(memBuf, _edgeStack.off + i * 24, 20));
 const preStack = Array.from({ length: 6 }, () => U8(20));
 const prePath = U8(6);
 const preMvBuf = new Array(5);
@@ -707,208 +800,913 @@ function recordSolution(d1, d2) {
   curCube.bestMoves = q;
 }
 
-function dfsP2(cp, ep, sp, rem, lf, dp) {
-  nP2++;
-  cost += W_P2;
-  if (rem === 0) return cp === 0 && ep === 0 && sp === 0;
-  const oC = cp * 10;
-  const oE = ep * 10;
-  const oS = sp * 10;
-  const r1 = rem - 1;
-  const moves = NM2[lf];
-  const len = moves.length;
-  for (let i = 0; i < len; i++) {
-    const k = moves[i];
-    const cp2 = cpMove[oC + k];
-    const sp2 = spMove[oS + k];
-    if (cpSpPrun[cp2 * FACT4 + sp2] > r1) continue;
-    const ep2 = epMove[oE + k];
-    if (epSpPrun[ep2 * FACT4 + sp2] > r1) continue;
-    p2Path[dp] = k;
-    if (r1 === 0) {
-      if (cp2 === 0 && ep2 === 0 && sp2 === 0) return true;
-    } else if (dfsP2(cp2, ep2, sp2, r1, P2_FACE[k], dp + 1)) {
-      return true;
-    }
-    if (cost >= curLim) return false;
-  }
-  return false;
-}
 
-function checkLeaf(lf) {
-  nLeaf++;
-  cost += W_LEAF;
-  const maxD2 = Math.min(maxD2Allowed, curCube.bestLen - 1 - curD1 - curPl);
-  if (maxD2 < 0) return;
-
-  let cp = cpStack[validCP];
-  let uss = ussStack[validCP];
-  for (let i = validCP; i < curD1; i++) {
-    const m = p1Path[i];
-    cp = cpMove18[cp * 18 + m];
-    uss = ussMove18[uss * 18 + m];
-    cpStack[i + 1] = cp;
-    ussStack[i + 1] = uss;
-  }
-  validCP = curD1;
-
-  const sp = uss;
-  const h1 = cpSpPrun[cp * FACT4 + sp];
-  if (h1 > maxD2) return;
-
-  nLeafPass++;
-  cost += W_LEAF_PASS;
-  for (let i = validEdge; i < curD1; i++) {
-    mlEdges(edgeStack[i], M[p1Path[i]], edgeStack[i + 1]);
-  }
-  validEdge = curD1;
-  const ep = perm8ToIdx(edgeStack[curD1], 8);
-  const h2 = epSpPrun[ep * FACT4 + sp];
-  const h0 = h1 > h2 ? h1 : h2;
-  if (h0 > maxD2) return;
-  if (h0 === 0) {
-    if (cp === 0 && ep === 0 && sp === 0) recordSolution(curD1, 0);
-    return;
-  }
-  for (let d2 = h0; d2 <= maxD2 && curD1 + curPl + d2 < curCube.bestLen && cost < curLim; d2++) {
-    if (dfsP2(cp, ep, sp, d2, lf, 0)) {
-      recordSolution(curD1, d2);
-      return;
-    }
+// === Compact WASM Tables for NM1_SYM, NM2, M_EDGE, FACT ===
+const _nm1Len = allocU8(112);
+const _nm1Mc = allocU8(112 * 18);
+const _nm1M = allocU8(112 * 18);
+const _nm1G = allocU8(112 * 18);
+for (let k = 0; k < 112; k++) {
+  const mcs = NM1_SYM_MC[k], ms = NM1_SYM_M[k], gs = NM1_SYM_G[k];
+  _nm1Len.arr[k] = ms.length;
+  for (let i = 0; i < ms.length; i++) {
+    _nm1Mc.arr[k * 18 + i] = mcs[i];
+    _nm1M.arr[k * 18 + i] = ms[i];
+    _nm1G.arr[k * 18 + i] = gs[i];
   }
 }
+const _nm2Len = allocU8(7);
+const _nm2K = allocU8(7 * 10);
+const _p2Face = allocU8(10);
+for (let k = 0; k < 10; k++) _p2Face.arr[k] = P2_FACE[k];
+for (let lf = 0; lf <= 6; lf++) {
+  _nm2Len.arr[lf] = NM2[lf].length;
+  for (let i = 0; i < NM2[lf].length; i++) _nm2K.arr[lf * 10 + i] = NM2[lf][i];
+}
+const _m20 = allocU8(18 * 24);
+for (let m = 0; m < 18; m++) {
+  for (let i = 0; i < 20; i++) _m20.arr[m * 24 + i] = M[m][i];
+}
+const _ng1Len = allocU8(7);
+const _ng1M = allocU8(7 * 10);
+for (let lf = 0; lf <= 6; lf++) {
+  _ng1Len.arr[lf] = NM1_NONG1[lf].length;
+  for (let i = 0; i < NM1_NONG1[lf].length; i++) _ng1M.arr[lf * 10 + i] = NM1_NONG1[lf][i];
+}
+const _wPreSt = allocU8(6 * 24);
+const _wPrePath = allocU8(8);
+const P5_MAX = 131072;
+const _p5Meta = allocI32(P5_MAX);
+const _p5Coord = allocI32(P5_MAX);
+const _p5Pr = allocU8(P5_MAX);
+const _mEdge = allocU8(18 * 16);
+for (let m = 0; m < 18; m++) {
+  for (let i = 0; i < 12; i++) _mEdge.arr[m * 16 + i] = M[m][8 + i] & 15;
+}
+const _fact7 = allocI32(8);
+_fact7.arr.set([5040, 720, 120, 24, 6, 2, 1, 1]);
+const _pop8 = allocU8(256);
+for (let i = 0; i < 256; i++) {
+  let x = i, c = 0; while (x) { c += x & 1; x >>= 1; } _pop8.arr[i] = c;
+}
 
-function dfsP1(cl, tw, sy, rm, lf) {
-  if (rm === 0) {
-    checkLeaf(lf);
-    return;
-  }
-  const dp = curD1 - rm;
-  if (rm === 1) {
-    nRm1++;
-    cost += W_RM1;
-    const g = rm1Face[sy];
-    if (lf < 6 && (g === lf || g === lf - 3)) return;
-    if (validCP > dp) validCP = dp;
-    if (validEdge > dp) validEdge = dp;
-    p1Path[dp] = rm1MoveA[sy];
-    checkLeaf(g);
-    if (curCube.bestLen <= stopLen || curCube.bestLen <= curD1 + curPl || cost >= curLim) return;
-    if (validCP > dp) validCP = dp;
-    if (validEdge > dp) validEdge = dp;
-    p1Path[dp] = rm1MoveB[sy];
-    checkLeaf(g);
-    return;
-  }
+// Minimal zero-dependency WebAssembly binary emitter for Rubiks Cube WASM solver
+// Supports i32 ops, linear memory load/store, structured control flow, imports, exports.
 
-  const oF = cl * 18;
-  const oT = tw * 18;
-  const key = sy * 7 + lf;
-  const mcs = NM1_SYM_MC[key];
-  const ms = NM1_SYM_M[key];
-  const gs = NM1_SYM_G[key];
-  const len = ms.length;
+function uleb(v, out) {
+  v >>>= 0;
+  do {
+    let b = v & 0x7f;
+    v >>>= 7;
+    if (v) b |= 0x80;
+    out.push(b);
+  } while (v);
+}
 
-  if (rm === 2) {
-    nInner++;
-    cost += 1;
-    if (cost >= curLim) return;
-    const dp1 = dp + 1;
-    for (let i = 0; i < len; i++) {
-      const mc = mcs[i];
-      const r = fS[oF + mc];
-      if ((r >>> 4) !== CL1) continue;
-      const s2 = r & 15;
-      if (tC[tM[oT + mc] * 16 + s2] !== TW1) continue;
-      const sy2 = sUTab[(s2 << 4) | sy];
-      const g1 = gs[i];
-      const g2 = rm1Face[sy2];
-      nRm1++;
-      cost += W_RM1;
-      if (g2 === g1 || g2 === g1 - 3) continue;
-      if (validCP > dp) validCP = dp;
-      if (validEdge > dp) validEdge = dp;
-      p1Path[dp] = ms[i];
-      p1Path[dp1] = rm1MoveA[sy2];
-      checkLeaf(g2);
-      if (curCube.bestLen <= stopLen || curCube.bestLen <= curD1 + curPl || cost >= curLim) return;
-      if (validCP > dp1) validCP = dp1;
-      if (validEdge > dp1) validEdge = dp1;
-      p1Path[dp1] = rm1MoveB[sy2];
-      checkLeaf(g2);
-      if (curCube.bestLen <= stopLen || curCube.bestLen <= curD1 + curPl || cost >= curLim) return;
+function sleb(v, out) {
+  v |= 0;
+  let more = true;
+  while (more) {
+    let b = v & 0x7f;
+    v >>= 7;
+    if ((v === 0 && (b & 0x40) === 0) || (v === -1 && (b & 0x40) !== 0)) {
+      more = false;
+    } else {
+      b |= 0x80;
     }
-    return;
+    out.push(b);
   }
+}
 
-  nInner++;
-  cost += 1;
-  if (cost >= curLim) return;
-  const r1 = rm - 1;
-  if (r1 <= 6) {
-    for (let i = 0; i < len; i++) {
-      const mc = mcs[i];
-      const r = fS[oF + mc];
-      const c2 = r >>> 4;
-      if (clMinPr[c2] > r1) continue;
-      const s2 = r & 15;
-      const t2 = tC[tM[oT + mc] * 16 + s2];
-      const x = c2 * T + t2;
-      if (x === 0) continue;
-      if (((P[x >> 1] >> ((x & 1) << 2)) & 15) > r1) continue;
-      if (validCP > dp) validCP = dp;
-      if (validEdge > dp) validEdge = dp;
-      p1Path[dp] = ms[i];
-      dfsP1(c2, t2, sUTab[(s2 << 4) | sy], r1, gs[i]);
-      if (curCube.bestLen <= stopLen || curCube.bestLen <= curD1 + curPl || cost >= curLim) return;
-    }
-  } else if (r1 === 7) {
-    for (let i = 0; i < len; i++) {
-      const mc = mcs[i];
-      const r = fS[oF + mc];
-      const c2 = r >>> 4;
-      const s2 = r & 15;
-      const t2 = tC[tM[oT + mc] * 16 + s2];
-      const x = c2 * T + t2;
-      if (x === 0) continue;
-      if (((P[x >> 1] >> ((x & 1) << 2)) & 15) > 7) continue;
-      if (validCP > dp) validCP = dp;
-      if (validEdge > dp) validEdge = dp;
-      p1Path[dp] = ms[i];
-      dfsP1(c2, t2, sUTab[(s2 << 4) | sy], 7, gs[i]);
-      if (curCube.bestLen <= stopLen || curCube.bestLen <= curD1 + curPl || cost >= curLim) return;
-    }
-  } else if (r1 === 8) {
-    for (let i = 0; i < len; i++) {
-      const mc = mcs[i];
-      const r = fS[oF + mc];
-      const c2 = r >>> 4;
-      const s2 = r & 15;
-      const t2 = tC[tM[oT + mc] * 16 + s2];
-      const x = c2 * T + t2;
-      if (x === 0) continue;
-      if ((B8[x >>> 3] & (1 << (x & 7))) === 0) continue;
-      if (validCP > dp) validCP = dp;
-      if (validEdge > dp) validEdge = dp;
-      p1Path[dp] = ms[i];
-      dfsP1(c2, t2, sUTab[(s2 << 4) | sy], 8, gs[i]);
-      if (curCube.bestLen <= stopLen || curCube.bestLen <= curD1 + curPl || cost >= curLim) return;
-    }
-  } else {
-    for (let i = 0; i < len; i++) {
-      const mc = mcs[i];
-      const r = fS[oF + mc];
-      const c2 = r >>> 4;
-      const s2 = r & 15;
-      const t2 = tC[tM[oT + mc] * 16 + s2];
-      if (c2 === 0 && t2 === 0) continue;
-      if (validCP > dp) validCP = dp;
-      if (validEdge > dp) validEdge = dp;
-      p1Path[dp] = ms[i];
-      dfsP1(c2, t2, sUTab[(s2 << 4) | sy], r1, gs[i]);
-      if (curCube.bestLen <= stopLen || curCube.bestLen <= curD1 + curPl || cost >= curLim) return;
-    }
+function strBytes(s, out) {
+  uleb(s.length, out);
+  for (let i = 0; i < s.length; i++) out.push(s.charCodeAt(i));
+}
+
+function section(id, body, out) {
+  if (!body.length) return;
+  out.push(id);
+  uleb(body.length, out);
+  for (let i = 0; i < body.length; i++) out.push(body[i]);
+}
+
+const I32 = 0x7f;
+const VOID = 0x40;
+
+class CodeBuf {
+  constructor() { this.b = []; }
+  op(...xs) { for (let i = 0; i < xs.length; i++) this.b.push(xs[i]); return this; }
+  i32c(v) { this.b.push(0x41); sleb(v, this.b); return this; }
+  get(i) { this.b.push(0x20); uleb(i, this.b); return this; }
+  set(i) { this.b.push(0x21); uleb(i, this.b); return this; }
+  tee(i) { this.b.push(0x22); uleb(i, this.b); return this; }
+  gget(i) { this.b.push(0x23); uleb(i, this.b); return this; }
+  gset(i) { this.b.push(0x24); uleb(i, this.b); return this; }
+  load32(off = 0) { this.b.push(0x28, 2); uleb(off, this.b); return this; }
+  load8u(off = 0) { this.b.push(0x2d, 0); uleb(off, this.b); return this; }
+  load16u(off = 0) { this.b.push(0x2f, 1); uleb(off, this.b); return this; }
+  store32(off = 0) { this.b.push(0x36, 2); uleb(off, this.b); return this; }
+  store8(off = 0) { this.b.push(0x3a, 0); uleb(off, this.b); return this; }
+  store16(off = 0) { this.b.push(0x3b, 1); uleb(off, this.b); return this; }
+  block(t = VOID) { this.b.push(0x02, t); return this; }
+  loop(t = VOID) { this.b.push(0x03, t); return this; }
+  if_(t = VOID) { this.b.push(0x04, t); return this; }
+  else_() { this.b.push(0x05); return this; }
+  end() { this.b.push(0x0b); return this; }
+  br(d) { this.b.push(0x0c); uleb(d, this.b); return this; }
+  brIf(d) { this.b.push(0x0d); uleb(d, this.b); return this; }
+  ret() { this.b.push(0x0f); return this; }
+  call(idx) { this.b.push(0x10); uleb(idx, this.b); return this; }
+  drop() { this.b.push(0x1a); return this; }
+  select() { this.b.push(0x1b); return this; }
+  eqz() { this.b.push(0x45); return this; }
+  eq() { this.b.push(0x46); return this; }
+  ne() { this.b.push(0x47); return this; }
+  lts() { this.b.push(0x48); return this; }
+  ltu() { this.b.push(0x49); return this; }
+  gts() { this.b.push(0x4a); return this; }
+  gtu() { this.b.push(0x4b); return this; }
+  les() { this.b.push(0x4c); return this; }
+  leu() { this.b.push(0x4d); return this; }
+  ges() { this.b.push(0x4e); return this; }
+  geu() { this.b.push(0x4f); return this; }
+  add() { this.b.push(0x6a); return this; }
+  sub() { this.b.push(0x6b); return this; }
+  mul() { this.b.push(0x6c); return this; }
+  divs() { this.b.push(0x6d); return this; }
+  and() { this.b.push(0x71); return this; }
+  or() { this.b.push(0x72); return this; }
+  xor() { this.b.push(0x73); return this; }
+  shl() { this.b.push(0x74); return this; }
+  shrs() { this.b.push(0x75); return this; }
+  shru() { this.b.push(0x76); return this; }
+}
+
+class WasmModule {
+  constructor() {
+    this.types = [];
+    this.imports = [];
+    this.funcs = [];
+    this.globals = [];
+    this.exports = [];
   }
+  addType(params, results) {
+    const key = params.join(',') + '->' + results.join(',');
+    for (let i = 0; i < this.types.length; i++) {
+      if (this.types[i].key === key) return i;
+    }
+    const idx = this.types.length;
+    this.types.push({ key, params, results });
+    return idx;
+  }
+  importMemory(mod, name, minPages, maxPages) {
+    this.imports.push({ kind: 2, mod, name, minPages, maxPages });
+  }
+  importFunc(mod, name, params, results) {
+    const ti = this.addType(params, results);
+    const funcIdx = this.imports.filter((x) => x.kind === 0).length;
+    this.imports.push({ kind: 0, mod, name, ti });
+    return funcIdx;
+  }
+  addGlobal(val = 0, mut = 1) {
+    const idx = this.globals.length;
+    this.globals.push({ val, mut });
+    return idx;
+  }
+  addFunc(params, results, locals, buildFn, exportName = null) {
+    const ti = this.addType(params, results);
+    const numImportFuncs = this.imports.filter((x) => x.kind === 0).length;
+    const funcIdx = numImportFuncs + this.funcs.length;
+    this.funcs.push({ ti, params, results, locals, buildFn });
+    if (exportName) this.exports.push({ name: exportName, kind: 0, idx: funcIdx });
+    return funcIdx;
+  }
+  build() {
+    const out = [0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00];
+    // 1: Type section
+    {
+      const b = [];
+      uleb(this.types.length, b);
+      for (const t of this.types) {
+        b.push(0x60);
+        uleb(t.params.length, b);
+        for (const p of t.params) b.push(p);
+        uleb(t.results.length, b);
+        for (const r of t.results) b.push(r);
+      }
+      section(1, b, out);
+    }
+    // 2: Import section
+    if (this.imports.length) {
+      const b = [];
+      uleb(this.imports.length, b);
+      for (const imp of this.imports) {
+        strBytes(imp.mod, b);
+        strBytes(imp.name, b);
+        b.push(imp.kind);
+        if (imp.kind === 0) {
+          uleb(imp.ti, b);
+        } else if (imp.kind === 2) {
+          if (imp.maxPages !== undefined) {
+            b.push(0x01);
+            uleb(imp.minPages, b);
+            uleb(imp.maxPages, b);
+          } else {
+            b.push(0x00);
+            uleb(imp.minPages, b);
+          }
+        }
+      }
+      section(2, b, out);
+    }
+    // 3: Function section
+    {
+      const b = [];
+      uleb(this.funcs.length, b);
+      for (const f of this.funcs) uleb(f.ti, b);
+      section(3, b, out);
+    }
+    // 6: Global section
+    if (this.globals.length) {
+      const b = [];
+      uleb(this.globals.length, b);
+      for (const g of this.globals) {
+        b.push(I32, g.mut, 0x41);
+        sleb(g.val, b);
+        b.push(0x0b);
+      }
+      section(6, b, out);
+    }
+    // 7: Export section
+    if (this.exports.length) {
+      const b = [];
+      uleb(this.exports.length, b);
+      for (const e of this.exports) {
+        strBytes(e.name, b);
+        b.push(e.kind);
+        uleb(e.idx, b);
+      }
+      section(7, b, out);
+    }
+    // 10: Code section
+    {
+      const b = [];
+      uleb(this.funcs.length, b);
+      for (const f of this.funcs) {
+        const cb = new CodeBuf();
+        f.buildFn(cb);
+        cb.end();
+        const body = [];
+        if (f.locals > 0) {
+          uleb(1, body);
+          uleb(f.locals, body);
+          body.push(I32);
+        } else {
+          uleb(0, body);
+        }
+        for (let i = 0; i < cb.b.length; i++) body.push(cb.b[i]);
+        uleb(body.length, b);
+        for (let i = 0; i < body.length; i++) b.push(body[i]);
+      }
+      section(10, b, out);
+    }
+    return new Uint8Array(out);
+  }
+}
+
+
+// Build WASM module: dfsP2, checkLeaf, dfsP1
+const wm = new WasmModule();
+wm.importMemory('e', 'm', WASM_PAGES, WASM_PAGES);
+const fnOnSol = wm.importFunc('e', 'onSol', [I32, I32], []);
+
+// Globals
+const G_COST = wm.addGlobal(0);       // scaled by 10 (i32)
+const G_LIM = wm.addGlobal(0);        // scaled by 10 (i32)
+const G_BEST = wm.addGlobal(99);
+const G_STOP = wm.addGlobal(14);
+const G_D1 = wm.addGlobal(0);
+const G_PL = wm.addGlobal(0);
+const G_MAXD2 = wm.addGlobal(10);
+const G_VCP = wm.addGlobal(0);
+const G_VEDGE = wm.addGlobal(0);
+const G_VUSS = wm.addGlobal(0);
+const G_NINNER = wm.addGlobal(0);
+const G_NRM1 = wm.addGlobal(0);
+const G_NLEAF = wm.addGlobal(0);
+const G_NLEAFP = wm.addGlobal(0);
+const G_NP2 = wm.addGlobal(0);
+const G_P5CNT = wm.addGlobal(0);
+const G_NPRE5 = wm.addGlobal(0);
+
+const OFF_P = _P.off;
+const OFF_B8 = _B8.off;
+const OFF_FS = _fS.off;
+const OFF_TM = _tM.off;
+const OFF_TC = _tC.off;
+const OFF_SU = _sUTab.off;
+const OFF_CLMIN = _clMinPr.off;
+const OFF_RM1F = _rm1Face.off;
+const OFF_RM1A = _rm1MoveA.off;
+const OFF_RM1B = _rm1MoveB.off;
+const OFF_NM1LEN = _nm1Len.off;
+const OFF_NM1MC = _nm1Mc.off;
+const OFF_NM1M = _nm1M.off;
+const OFF_NM1G = _nm1G.off;
+const OFF_CPM18 = _cpMove18.off;
+const OFF_USSM18 = _ussMove18.off;
+const OFF_CPM = _cpMove.off;
+const OFF_EPM = _epMove.off;
+const OFF_SPM = _spMove.off;
+const OFF_CPSP = _cpSpPrun.off;
+const OFF_EPSP = _epSpPrun.off;
+const OFF_NM2LEN = _nm2Len.off;
+const OFF_NM2K = _nm2K.off;
+const OFF_P2F = _p2Face.off;
+const OFF_MEDGE = _mEdge.off;
+const OFF_FACT7 = _fact7.off;
+const OFF_POP8 = _pop8.off;
+const OFF_P1PATH = _p1Path.off;
+const OFF_P2PATH = _p2Path.off;
+const OFF_CPST = _cpStack.off;
+const OFF_USSST = _ussStack.off;
+const OFF_EST = _edgeStack.off;
+const OFF_COST = _coStack.off;
+const OFF_CPR = _cpR.off;
+const OFF_HC = _HC.off;
+
+// Pre-declare function indices:
+// 0 = onSol (import)
+// 1 = dfsP2(cp, ep, sp, rem, lf, dp) -> i32
+// 2 = checkLeaf(lf) -> void
+// 3 = dfsP1(cl, tw, sy, rm, lf) -> void
+// 4 = runDfsP1(cl, tw, sy, d1, pl, best, stop, maxD2, lim10, cost10) -> i32 (returns new cost10)
+const FN_DFSP2 = 1;
+const FN_CHECKLEAF = 2;
+const FN_DFSP1 = 3;
+
+// 1: dfsP2(cp=0, ep=1, sp=2, rem=3, lf=4, dp=5) -> i32
+wm.addFunc([I32, I32, I32, I32, I32, I32], [I32], 12, (c) => {
+  // locals: 6=oC, 7=oE, 8=oS, 9=r1, 10=len, 11=i, 12=k, 13=cp2, 14=sp2, 15=ep2, 16=baseK, 17=tmp
+  c.gget(G_NP2).i32c(1).add().gset(G_NP2);
+  c.gget(G_COST).i32c(4).add().gset(G_COST);
+  // if (rem === 0) return (cp|ep|sp) === 0
+  c.get(3).eqz().if_();
+  c.get(0).get(1).or().get(2).or().eqz().ret();
+  c.end();
+  // oC = cp*10, oE = ep*10, oS = sp*10, r1 = rem-1
+  c.get(0).i32c(10).mul().set(6);
+  c.get(1).i32c(10).mul().set(7);
+  c.get(2).i32c(10).mul().set(8);
+  c.get(3).i32c(1).sub().set(9);
+  c.get(4).load8u(OFF_NM2LEN).set(10);
+  c.get(4).i32c(10).mul().set(16);
+  c.i32c(0).set(11);
+  c.block();
+  c.loop();
+    c.get(11).get(10).geu().brIf(1);
+    c.get(16).get(11).add().load8u(OFF_NM2K).set(12); // k
+    // cp2 = cpMove[oC + k]
+    c.get(6).get(12).add().i32c(1).shl().load16u(OFF_CPM).set(13);
+    // sp2 = spMove[oS + k]
+    c.get(8).get(12).add().load8u(OFF_SPM).set(14);
+    // if (cpSpPrun[cp2*24 + sp2] > r1) continue
+    c.get(13).i32c(24).mul().get(14).add().load8u(OFF_CPSP).get(9).gtu().if_();
+      c.get(11).i32c(1).add().set(11);
+      c.br(1);
+    c.end();
+    // ep2 = epMove[oE + k]
+    c.get(7).get(12).add().i32c(1).shl().load16u(OFF_EPM).set(15);
+    c.get(15).i32c(24).mul().get(14).add().load8u(OFF_EPSP).get(9).gtu().if_();
+      c.get(11).i32c(1).add().set(11);
+      c.br(1);
+    c.end();
+    // p2Path[dp] = k
+    c.get(5).get(12).store8(OFF_P2PATH);
+    // if (r1 === 0)
+    c.get(9).eqz().if_();
+      c.get(13).get(15).or().get(14).or().eqz().if_();
+        c.i32c(1).ret();
+      c.end();
+    c.else_();
+      c.get(13).get(15).get(14).get(9).get(12).load8u(OFF_P2F).get(5).i32c(1).add().call(FN_DFSP2).if_();
+        c.i32c(1).ret();
+      c.end();
+    c.end();
+    // if (cost >= curLim) return 0
+    c.gget(G_COST).gget(G_LIM).ges().if_();
+      c.i32c(0).ret();
+    c.end();
+    c.get(11).i32c(1).add().set(11);
+    c.br(0);
+  c.end();
+  c.end();
+  c.i32c(0);
+});
+
+// 2: checkLeaf(lf=0) -> void
+wm.addFunc([I32], [], 16, (c) => {
+  // locals: 1=maxD2, 2=cp, 3=uss, 4=i, 5=m, 6=h1, 7=ep, 8=h2, 9=h0, 10=d2, 11=srcOff, 12=dstOff, 13=mOff, 14=j, 15=used, 16=v
+  c.gget(G_NLEAF).i32c(1).add().gset(G_NLEAF);
+  c.gget(G_COST).i32c(6).add().gset(G_COST);
+  // maxD2 = min(maxD2Allowed, bestLen - 1 - curD1 - curPl)
+  c.gget(G_BEST).i32c(1).sub().gget(G_D1).sub().gget(G_PL).sub().tee(1);
+  c.gget(G_MAXD2).lts().if_();
+  c.else_();
+    c.gget(G_MAXD2).set(1);
+  c.end();
+  c.get(1).i32c(0).lts().if_(); c.ret(); c.end();
+
+  // Lazy CP propagation (from G_VCP)
+  c.gget(G_VCP).set(4);
+  c.get(4).i32c(1).shl().load16u(OFF_CPST).set(2);
+  c.block();
+  c.loop();
+    c.get(4).gget(G_D1).geu().brIf(1);
+    c.get(4).load8u(OFF_P1PATH).set(5);
+    c.get(2).i32c(18).mul().get(5).add().i32c(1).shl().load16u(OFF_CPM18).set(2);
+    c.get(4).i32c(1).add().tee(4);
+    c.i32c(1).shl().get(2).store16(OFF_CPST);
+    c.br(0);
+  c.end();
+  c.end();
+  c.gget(G_D1).gset(G_VCP);
+
+  // Lazy USS propagation (from G_VUSS)
+  c.gget(G_VUSS).set(4);
+  c.get(4).i32c(1).shl().load16u(OFF_USSST).set(3);
+  c.block();
+  c.loop();
+    c.get(4).gget(G_D1).geu().brIf(1);
+    c.get(4).load8u(OFF_P1PATH).set(5);
+    c.get(3).i32c(18).mul().get(5).add().i32c(1).shl().load16u(OFF_USSM18).set(3);
+    c.get(4).i32c(1).add().tee(4);
+    c.i32c(1).shl().get(3).store16(OFF_USSST);
+    c.br(0);
+  c.end();
+  c.end();
+  c.gget(G_D1).gset(G_VUSS);
+
+  // h1 = cpSpPrun[cp*24 + uss]
+  c.get(2).i32c(24).mul().get(3).add().load8u(OFF_CPSP).tee(6);
+  c.get(1).gts().if_(); c.ret(); c.end();
+
+  c.gget(G_NLEAFP).i32c(1).add().gset(G_NLEAFP);
+  c.gget(G_COST).i32c(25).add().gset(G_COST);
+
+  // Lazy edge propagation: for (i = validEdge; i < curD1; i++) mlEdges(edgeStack[i], M[p1Path[i]], edgeStack[i+1])
+  c.gget(G_VEDGE).set(4);
+  c.block();
+  c.loop();
+    c.get(4).gget(G_D1).geu().brIf(1);
+    c.get(4).i32c(24).mul().i32c(OFF_EST + 8).add().set(11); // srcOff (points to byte 8 of edgeStack[i])
+    c.get(11).i32c(24).add().set(12); // dstOff
+    c.get(4).load8u(OFF_P1PATH).i32c(16).mul().i32c(OFF_MEDGE).add().set(13); // mOff
+    // 12 edges
+    c.i32c(0).set(14);
+    c.block();
+    c.loop();
+      c.get(14).i32c(12).geu().brIf(1);
+      // dst[j] = src[mEdge[j]] & 15 (we only need permutation for perm8ToIdx!)
+      c.get(12).get(14).add();
+      c.get(11).get(13).get(14).add().load8u(0).add().load8u(0).i32c(15).and();
+      c.store8(0);
+      c.get(14).i32c(1).add().set(14);
+      c.br(0);
+    c.end();
+    c.end();
+    c.get(4).i32c(1).add().set(4);
+    c.br(0);
+  c.end();
+  c.end();
+  c.gget(G_D1).gset(G_VEDGE);
+
+  // ep = perm8ToIdx(edgeStack[curD1], 8)
+  c.gget(G_D1).i32c(24).mul().i32c(OFF_EST + 8).add().set(11);
+  c.i32c(0).set(7);  // ep
+  c.i32c(0).set(15); // used mask
+  c.i32c(0).set(14); // j = 0..6
+  c.block();
+  c.loop();
+    c.get(14).i32c(7).geu().brIf(1);
+    c.get(11).get(14).add().load8u(0).i32c(7).and().set(16); // v = arr[j] & 7
+    // bit = 1 << v; c = v - pop8[used & (bit - 1)]
+    c.get(16).get(15).i32c(1).get(16).shl().i32c(1).sub().and().load8u(OFF_POP8).sub();
+    c.get(14).i32c(2).shl().load32(OFF_FACT7).mul();
+    c.get(7).add().set(7);
+    c.get(15).i32c(1).get(16).shl().or().set(15);
+    c.get(14).i32c(1).add().set(14);
+    c.br(0);
+  c.end();
+  c.end();
+
+  // h2 = epSpPrun[ep*24 + uss]; h0 = max(h1, h2)
+  c.get(7).i32c(24).mul().get(3).add().load8u(OFF_EPSP).set(8);
+  c.get(6).get(8).get(6).get(8).gtu().select().set(9);
+  c.get(9).get(1).gts().if_(); c.ret(); c.end();
+
+  // if (h0 === 0)
+  c.get(9).eqz().if_();
+    c.get(2).get(7).or().get(3).or().eqz().if_();
+      c.gget(G_D1).i32c(0).call(fnOnSol);
+    c.end();
+    c.ret();
+  c.end();
+
+  // for (d2 = h0; d2 <= maxD2 && curD1 + curPl + d2 < bestLen && cost < curLim; d2++)
+  c.get(9).set(10);
+  c.block();
+  c.loop();
+    c.get(10).get(1).gts().brIf(1);
+    c.gget(G_D1).gget(G_PL).add().get(10).add().gget(G_BEST).ges().brIf(1);
+    c.gget(G_COST).gget(G_LIM).ges().brIf(1);
+    c.get(2).get(7).get(3).get(10).get(0).i32c(0).call(FN_DFSP2).if_();
+      c.gget(G_D1).get(10).call(fnOnSol);
+      c.ret();
+    c.end();
+    c.get(10).i32c(1).add().set(10);
+    c.br(0);
+  c.end();
+  c.end();
+});
+
+// 3: dfsP1(cl=0, tw=1, sy=2, rm=3, lf=4) -> void
+wm.addFunc([I32, I32, I32, I32, I32], [], 18, (c) => {
+  // locals: 5=dp, 6=oF, 7=oT, 8=key, 9=len, 10=i, 11=mc, 12=r, 13=c2, 14=s2, 15=t2, 16=x, 17=r1, 18=sy2, 19=g1, 20=g2, 21=baseNM, 22=dp1
+  // if (rm === 0) { checkLeaf(lf); return; }
+  c.get(3).eqz().if_();
+    c.get(4).call(FN_CHECKLEAF);
+    c.ret();
+  c.end();
+
+  c.gget(G_D1).get(3).sub().set(5); // dp = curD1 - rm
+
+  // hCorner (3MB Sym16 corner CP*CO lower bound): remMax = bestLen - 1 - curPl - dp
+  // Only active when remMax <= 9 (bottom of search tree where 99% of nodes live!)
+  c.gget(G_BEST).i32c(1).sub().gget(G_PL).sub().get(5).sub().tee(16); // local 16 = remMax
+  c.i32c(8).les().if_();
+    // Advance cpStack & coStack from validCP to dp (ussStack stays lazy for checkLeaf!)
+    c.gget(G_VCP).set(10); // i = validCP
+    c.get(10).i32c(1).shl().load16u(OFF_CPST).set(13);  // cp
+    c.get(10).i32c(1).shl().load16u(OFF_COST).set(15);  // co
+    c.block();
+    c.loop();
+      c.get(10).get(5).geu().brIf(1);
+      c.get(10).load8u(OFF_P1PATH).set(11); // m
+      c.get(13).i32c(18).mul().get(11).add().i32c(1).shl().load16u(OFF_CPM18).set(13);
+      c.get(15).i32c(18).mul().get(11).add().i32c(1).shl().load16u(OFF_TM).set(15);
+      c.get(10).i32c(1).add().tee(10);
+      c.i32c(1).shl().tee(12);
+      c.get(13).store16(OFF_CPST);
+      c.get(12).get(15).store16(OFF_COST);
+      c.br(0);
+    c.end();
+    c.end();
+    c.get(5).gset(G_VCP);
+    c.gget(G_COST).i32c(5).add().gset(G_COST);
+    // Lookup HC[ (cpR[cp]>>>4)*T + tC[co*16 + (cpR[cp]&15)] ] > remMax -> prune!
+    c.get(13).i32c(2).shl().load32(OFF_CPR).tee(12);
+    c.i32c(4).shru().i32c(T).mul();
+    c.get(15).i32c(4).shl().get(12).i32c(15).and().add().i32c(1).shl().load16u(OFF_TC).add().tee(12);
+    c.i32c(1).shru().load8u(OFF_HC).get(12).i32c(1).and().i32c(2).shl().shru().i32c(15).and();
+    c.get(16).gts().if_();
+      c.ret();
+    c.end();
+  c.end();
+
+  // if (rm === 1)
+  c.get(3).i32c(1).eq().if_();
+    c.gget(G_NRM1).i32c(1).add().gset(G_NRM1);
+    c.gget(G_COST).i32c(5).add().gset(G_COST);
+    c.get(2).load8u(OFF_RM1F).set(20); // g = rm1Face[sy]
+    c.get(4).i32c(6).ltu().if_();
+      c.get(20).get(4).eq().get(20).get(4).i32c(3).sub().eq().or().if_();
+        c.ret();
+      c.end();
+    c.end();
+    c.gget(G_VCP).get(5).gts().if_(); c.get(5).gset(G_VCP); c.end();
+    c.gget(G_VEDGE).get(5).gts().if_(); c.get(5).gset(G_VEDGE); c.end();
+      c.gget(G_VUSS).get(5).gts().if_(); c.get(5).gset(G_VUSS); c.end();
+    c.get(5).get(2).load8u(OFF_RM1A).store8(OFF_P1PATH);
+    c.get(20).call(FN_CHECKLEAF);
+    c.gget(G_BEST).gget(G_STOP).les().gget(G_BEST).gget(G_D1).gget(G_PL).add().les().or().gget(G_COST).gget(G_LIM).ges().or().if_(); c.ret(); c.end();
+    c.gget(G_VCP).get(5).gts().if_(); c.get(5).gset(G_VCP); c.end();
+    c.gget(G_VEDGE).get(5).gts().if_(); c.get(5).gset(G_VEDGE); c.end();
+      c.gget(G_VUSS).get(5).gts().if_(); c.get(5).gset(G_VUSS); c.end();
+    c.get(5).get(2).load8u(OFF_RM1B).store8(OFF_P1PATH);
+    c.get(20).call(FN_CHECKLEAF);
+    c.ret();
+  c.end();
+
+  c.gget(G_NINNER).i32c(1).add().gset(G_NINNER);
+  c.gget(G_COST).i32c(10).add().gset(G_COST);
+  c.gget(G_COST).gget(G_LIM).ges().if_(); c.ret(); c.end();
+
+  c.get(0).i32c(18).mul().set(6); // oF
+  c.get(1).i32c(18).mul().set(7); // oT
+  c.get(2).i32c(7).mul().get(4).add().tee(8); // key = sy*7 + lf
+  c.load8u(OFF_NM1LEN).set(9); // len
+  c.get(8).i32c(18).mul().set(21); // baseNM = key * 18
+
+  // if (rm === 2)
+  c.get(3).i32c(2).eq().if_();
+    c.get(5).i32c(1).add().set(22); // dp1
+    c.i32c(0).set(10);
+    c.block();
+    c.loop();
+      c.get(10).get(9).geu().brIf(1);
+      c.get(21).get(10).add().load8u(OFF_NM1MC).set(11); // mc
+      c.get(6).get(11).add().i32c(2).shl().load32(OFF_FS).tee(12); // r
+      c.i32c(4).shru().i32c(CL1).ne().if_();
+        c.get(10).i32c(1).add().set(10); c.br(1);
+      c.end();
+      c.get(12).i32c(15).and().set(14); // s2
+      c.get(7).get(11).add().i32c(1).shl().load16u(OFF_TM).i32c(4).shl().get(14).add().i32c(1).shl().load16u(OFF_TC).i32c(TW1).ne().if_();
+        c.get(10).i32c(1).add().set(10); c.br(1);
+      c.end();
+      c.get(14).i32c(4).shl().get(2).or().load8u(OFF_SU).set(18); // sy2
+      c.get(21).get(10).add().load8u(OFF_NM1G).set(19); // g1
+      c.get(18).load8u(OFF_RM1F).set(20); // g2
+      c.gget(G_NRM1).i32c(1).add().gset(G_NRM1);
+      c.gget(G_COST).i32c(5).add().gset(G_COST);
+      c.get(20).get(19).eq().get(20).get(19).i32c(3).sub().eq().or().if_();
+        c.get(10).i32c(1).add().set(10); c.br(1);
+      c.end();
+      c.gget(G_VCP).get(5).gts().if_(); c.get(5).gset(G_VCP); c.end();
+      c.gget(G_VEDGE).get(5).gts().if_(); c.get(5).gset(G_VEDGE); c.end();
+      c.gget(G_VUSS).get(5).gts().if_(); c.get(5).gset(G_VUSS); c.end();
+      c.get(5).get(21).get(10).add().load8u(OFF_NM1M).store8(OFF_P1PATH);
+      c.get(22).get(18).load8u(OFF_RM1A).store8(OFF_P1PATH);
+      c.get(20).call(FN_CHECKLEAF);
+      c.gget(G_BEST).gget(G_STOP).les().gget(G_BEST).gget(G_D1).gget(G_PL).add().les().or().gget(G_COST).gget(G_LIM).ges().or().if_(); c.ret(); c.end();
+      c.gget(G_VCP).get(22).gts().if_(); c.get(22).gset(G_VCP); c.end();
+      c.gget(G_VEDGE).get(22).gts().if_(); c.get(22).gset(G_VEDGE); c.end();
+      c.gget(G_VUSS).get(22).gts().if_(); c.get(22).gset(G_VUSS); c.end();
+      c.get(22).get(18).load8u(OFF_RM1B).store8(OFF_P1PATH);
+      c.get(20).call(FN_CHECKLEAF);
+      c.gget(G_BEST).gget(G_STOP).les().gget(G_BEST).gget(G_D1).gget(G_PL).add().les().or().gget(G_COST).gget(G_LIM).ges().or().if_(); c.ret(); c.end();
+      c.get(10).i32c(1).add().set(10);
+      c.br(0);
+    c.end();
+    c.end();
+    c.ret();
+  c.end();
+
+  // rm >= 3
+  c.get(3).i32c(1).sub().set(17); // r1 = rm - 1
+
+  const emitBody = (mode) => {
+    c.i32c(0).set(10);
+    c.block();
+    c.loop();
+      c.get(10).get(9).geu().brIf(1);
+      c.get(21).get(10).add().load8u(OFF_NM1MC).set(11);
+      c.get(6).get(11).add().i32c(2).shl().load32(OFF_FS).tee(12);
+      c.i32c(4).shru().set(13); // c2
+      if (mode === 'le6') {
+        c.get(13).load8u(OFF_CLMIN).get(17).gtu().if_();
+          c.get(10).i32c(1).add().set(10); c.br(1);
+        c.end();
+      }
+      c.get(12).i32c(15).and().set(14); // s2
+      c.get(7).get(11).add().i32c(1).shl().load16u(OFF_TM).i32c(4).shl().get(14).add().i32c(1).shl().load16u(OFF_TC).set(15); // t2
+      if (mode === 'gt8') {
+        c.get(13).get(15).or().eqz().if_();
+          c.get(10).i32c(1).add().set(10); c.br(1);
+        c.end();
+      } else {
+        c.get(13).i32c(T).mul().get(15).add().tee(16); // x
+        c.eqz().if_();
+          c.get(10).i32c(1).add().set(10); c.br(1);
+        c.end();
+        if (mode === 'eq8') {
+          c.get(16).i32c(3).shru().load8u(OFF_B8).i32c(1).get(16).i32c(7).and().shl().and().eqz().if_();
+            c.get(10).i32c(1).add().set(10); c.br(1);
+          c.end();
+        } else {
+          // P[x>>1] >> ((x&1)<<2) & 15 > r1
+          c.get(16).i32c(1).shru().load8u(OFF_P).get(16).i32c(1).and().i32c(2).shl().shru().i32c(15).and().get(17).gtu().if_();
+            c.get(10).i32c(1).add().set(10); c.br(1);
+          c.end();
+        }
+      }
+      c.gget(G_VCP).get(5).gts().if_(); c.get(5).gset(G_VCP); c.end();
+      c.gget(G_VEDGE).get(5).gts().if_(); c.get(5).gset(G_VEDGE); c.end();
+      c.gget(G_VUSS).get(5).gts().if_(); c.get(5).gset(G_VUSS); c.end();
+      c.get(5).get(21).get(10).add().load8u(OFF_NM1M).store8(OFF_P1PATH);
+      c.get(13).get(15).get(14).i32c(4).shl().get(2).or().load8u(OFF_SU).get(17).get(21).get(10).add().load8u(OFF_NM1G).call(FN_DFSP1);
+      c.gget(G_BEST).gget(G_STOP).les().gget(G_BEST).gget(G_D1).gget(G_PL).add().les().or().gget(G_COST).gget(G_LIM).ges().or().if_(); c.ret(); c.end();
+      c.get(10).i32c(1).add().set(10);
+      c.br(0);
+    c.end();
+    c.end();
+  };
+
+  c.get(17).i32c(6).les().if_();
+    emitBody('le6');
+  c.else_();
+    c.get(17).i32c(7).eq().if_();
+      emitBody('eq7');
+    c.else_();
+      c.get(17).i32c(8).eq().if_();
+        emitBody('eq8');
+      c.else_();
+        emitBody('gt8');
+      c.end();
+    c.end();
+  c.end();
+});
+
+// 4: runDfsP1(cl, tw, sy, d1, pl, best, stop, maxD2, lim10, cost10) -> i32 (new cost10)
+wm.addFunc([I32, I32, I32, I32, I32, I32, I32, I32, I32, I32], [I32], 0, (c) => {
+  c.get(3).gset(G_D1);
+  c.get(4).gset(G_PL);
+  c.get(5).gset(G_BEST);
+  c.get(6).gset(G_STOP);
+  c.get(7).gset(G_MAXD2);
+  c.get(8).gset(G_LIM);
+  c.get(9).gset(G_COST);
+  c.i32c(0).gset(G_VCP);
+  c.i32c(0).gset(G_VEDGE);
+  c.i32c(0).gset(G_VUSS);
+  c.get(0).get(1).get(2).get(3).i32c(6).call(FN_DFSP1);
+  c.gget(G_COST);
+}, 'runDfsP1');
+
+// 5: setBest(b) -> void
+wm.addFunc([I32], [], 0, (c) => { c.get(0).gset(G_BEST); }, 'setBest');
+// 6: getStats(idx) -> i32
+wm.addFunc([I32], [I32], 0, (c) => {
+  c.get(0).eqz().if_(I32); c.gget(G_NINNER); c.else_();
+  c.get(0).i32c(1).eq().if_(I32); c.gget(G_NRM1); c.else_();
+  c.get(0).i32c(2).eq().if_(I32); c.gget(G_NLEAF); c.else_();
+  c.get(0).i32c(3).eq().if_(I32); c.gget(G_NLEAFP); c.else_();
+  c.gget(G_NP2);
+  c.end(); c.end(); c.end(); c.end();
+}, 'getStats');
+
+
+const OFF_SM = _sm.off;
+const OFF_R2 = _R2.off;
+const OFF_M20 = _m20.off;
+const OFF_NG1LEN = _ng1Len.off;
+const OFF_NG1M = _ng1M.off;
+const OFF_PREST = _wPreSt.off;
+const OFF_PREPATH = _wPrePath.off;
+const OFF_P5META = _p5Meta.off;
+const OFF_P5COORD = _p5Coord.off;
+const OFF_P5PR = _p5Pr.off;
+
+const FN_SCANPRE5 = 7;
+
+// 7: scanPre5Wasm(depth=0, lf=1, vi=2) -> void
+wm.addFunc([I32, I32, I32], [], 18, (c) => {
+  // locals: 3=aOff, 4=len, 5=mi, 6=m, 7=mcOff, 8=sMask, 9=fMask, 10=i, 11=x, 12=e, 13=r0, 14=cl, 15=sy, 16=twRaw, 17=idx, 18=pr, 19=basePack, 20=dstOff
+  c.get(0).i32c(4).eq().if_();
+    c.i32c(OFF_PREST + 4 * 24).set(3); // aOff = preStack[4]
+    c.get(1).load8u(OFF_NG1LEN).set(4); // len
+    // basePack = vi | (p0<<3) | (p1<<8) | (p2<<13) | (p3<<18)
+    c.get(2)
+      .i32c(0).load8u(OFF_PREPATH).i32c(3).shl().or()
+      .i32c(1).load8u(OFF_PREPATH).i32c(8).shl().or()
+      .i32c(2).load8u(OFF_PREPATH).i32c(13).shl().or()
+      .i32c(3).load8u(OFF_PREPATH).i32c(18).shl().or()
+      .set(19);
+    c.i32c(0).set(5); // mi = 0..len-1
+    c.block();
+    c.loop();
+      c.get(5).get(4).geu().brIf(1);
+      c.gget(G_NPRE5).i32c(1).add().gset(G_NPRE5);
+      c.get(1).i32c(10).mul().get(5).add().load8u(OFF_NG1M).set(6); // m
+      c.get(6).i32c(24).mul().i32c(OFF_M20).add().set(7); // mcOff
+      // 11 edges (i=8..18) for sMask & fMask
+      c.i32c(0).set(8);
+      c.i32c(0).set(9);
+      c.i32c(8).set(10);
+      c.block();
+      c.loop();
+        c.get(10).i32c(19).geu().brIf(1);
+        c.get(3).get(10).add().load8u(0).set(11); // x = a[i]
+        c.get(7).get(11).i32c(15).and().i32c(8).add().add().load8u(0).get(11).i32c(16).and().xor().set(12); // e
+        c.get(8).i32c(1).shl().get(12).i32c(15).and().i32c(7).gtu().or().set(8);
+        c.get(9).i32c(1).shl().get(12).i32c(4).shru().or().set(9);
+        c.get(10).i32c(1).add().set(10);
+        c.br(0);
+      c.end();
+      c.end();
+      // 12th edge (i=19) for sMask only
+      c.get(3).i32c(19).add().load8u(0).i32c(15).and().i32c(8).add().get(7).add().load8u(0).i32c(15).and().i32c(7).gtu();
+      c.get(8).i32c(1).shl().or().set(8);
+      // r0 = R2[sm[sMask]*E + fMask] - 16
+      c.get(8).i32c(2).shl().load32(OFF_SM).i32c(E).mul().get(9).add().i32c(2).shl().load32(OFF_R2).i32c(16).sub().tee(13);
+      c.i32c(4).shru().set(14); // cl
+      c.get(13).i32c(15).and().set(15); // sy
+      // 7 corners (i=0..6) for twRaw
+      c.i32c(0).set(16);
+      c.i32c(0).set(10);
+      c.block();
+      c.loop();
+        c.get(10).i32c(7).geu().brIf(1);
+        c.get(3).get(10).add().load8u(0).set(11);
+        c.get(7).get(11).i32c(7).and().add().load8u(0).get(11).i32c(24).and().add().i32c(3).shru().tee(12);
+        c.i32c(3).geu().if_();
+          c.get(12).i32c(3).sub().set(12);
+        c.end();
+        c.get(16).i32c(3).mul().get(12).add().set(16);
+        c.get(10).i32c(1).add().set(10);
+        c.br(0);
+      c.end();
+      c.end();
+      // tw = tC[twRaw*16 + sy]; idx = cl*T + tw
+      c.get(16).i32c(4).shl().get(15).add().i32c(1).shl().load16u(OFF_TC).set(16);
+      c.get(14).i32c(T).mul().get(16).add().set(17);
+      // Check B8[idx>>>3]
+      c.get(17).i32c(3).shru().load8u(OFF_B8).i32c(1).get(17).i32c(7).and().shl().and().if_();
+        c.get(17).i32c(1).shru().load8u(OFF_P).get(17).i32c(1).and().i32c(2).shl().shru().i32c(15).and().set(18); // pr
+        c.gget(G_P5CNT).tee(10);
+        c.i32c(P5_MAX).ltu().if_();
+          c.get(10).i32c(2).shl().get(19).get(6).i32c(23).shl().or().store32(OFF_P5META);
+          c.get(10).i32c(2).shl().get(14).get(16).i32c(16).shl().or().get(15).i32c(28).shl().or().store32(OFF_P5COORD);
+          c.get(10).get(18).store8(OFF_P5PR);
+          c.get(10).i32c(1).add().gset(G_P5CNT);
+        c.end();
+      c.end();
+      c.get(5).i32c(1).add().set(5);
+      c.br(0);
+    c.end();
+    c.end();
+    c.ret();
+  c.end();
+
+  // depth < 4: iterate NM1[lf] (sy=0 in NM1_SYM!)
+  c.get(1).load8u(OFF_NM1LEN).set(4); // len
+  c.get(0).i32c(24).mul().i32c(OFF_PREST).add().set(3); // srcOff
+  c.get(3).i32c(24).add().set(20); // dstOff
+  c.i32c(0).set(5);
+  c.block();
+  c.loop();
+    c.get(5).get(4).geu().brIf(1);
+    c.get(1).i32c(18).mul().get(5).add().load8u(OFF_NM1M).set(6); // m
+    c.get(6).i32c(24).mul().i32c(OFF_M20).add().set(7); // mcOff
+    // mlLeft(M[m], src, dst): 8 corners + 12 edges
+    c.i32c(0).set(10);
+    c.block();
+    c.loop();
+      c.get(10).i32c(8).geu().brIf(1);
+      c.get(3).get(10).add().load8u(0).set(11); // x = src[i]
+      c.get(7).get(11).i32c(7).and().add().load8u(0).set(12); // y = mc[x & 7]
+      c.get(12).get(11).i32c(24).and().add().i32c(3).shru().tee(13); // o
+      c.i32c(3).geu().if_(); c.get(13).i32c(3).sub().set(13); c.end();
+      c.get(20).get(10).add().get(12).i32c(7).and().get(13).i32c(3).shl().add().store8(0);
+      c.get(10).i32c(1).add().set(10);
+      c.br(0);
+    c.end();
+    c.end();
+    c.i32c(8).set(10);
+    c.block();
+    c.loop();
+      c.get(10).i32c(20).geu().brIf(1);
+      c.get(3).get(10).add().load8u(0).set(11);
+      c.get(20).get(10).add().get(7).get(11).i32c(15).and().i32c(8).add().add().load8u(0).get(11).i32c(16).and().xor().store8(0);
+      c.get(10).i32c(1).add().set(10);
+      c.br(0);
+    c.end();
+    c.end();
+    c.get(0).get(6).store8(OFF_PREPATH);
+    c.get(0).i32c(1).add().get(1).i32c(18).mul().get(5).add().load8u(OFF_NM1G).get(2).call(FN_SCANPRE5);
+    c.get(5).i32c(1).add().set(5);
+    c.br(0);
+  c.end();
+  c.end();
+});
+
+// 8: runScanPre5(vi) -> i32 (returns p5cnt)
+wm.addFunc([I32], [I32], 0, (c) => {
+  c.i32c(0).i32c(6).get(0).call(FN_SCANPRE5);
+  c.gget(G_P5CNT);
+}, 'runScanPre5');
+
+// 9: resetP5() -> void
+wm.addFunc([], [], 0, (c) => { c.i32c(0).gset(G_P5CNT); }, 'resetP5');
+// 10: getNPre5() -> i32
+wm.addFunc([], [I32], 0, (c) => { c.gget(G_NPRE5); }, 'getNPre5');
+const wasmBytes = wm.build();
+const wasmInst = new WebAssembly.Instance(new WebAssembly.Module(wasmBytes), {
+  e: {
+    m: wasmMem,
+    onSol(d1, d2) {
+      recordSolution(d1, d2);
+      wasmEx.setBest(curCube.bestLen);
+    },
+  },
+});
+const wasmEx = wasmInst.exports;
+
+function dfsP1(cl, tw, sy, d1, lf) {
+  const lim10 = Math.min(2_100_000_000, Math.floor(curLim * 10));
+  const cost10 = Math.floor(cost * 10);
+  const newCost10 = wasmEx.runDfsP1(cl, tw, sy, d1, curPl, curCube.bestLen, stopLen, maxD2Allowed, lim10, cost10);
+  cost = newCost10 / 10;
 }
 
 // Compact lazy cache for pl=5 (pr <= 8 only, sorted by pr descending via buckets, zero re-scan!)
@@ -999,31 +1797,36 @@ function scanPre5(depth, lf, vi) {
 
 function getQ5(cx) {
   if (cx.q5Cache) return cx.q5Cache;
-  for (let p = 0; p <= 8; p++) {
-    p5TmpMeta[p].length = 0;
-    p5TmpCoord[p].length = 0;
-  }
-  for (let vi = 0; vi < 6; vi++) {
-    preStack[0].set(cx.views[vi].cc);
-    scanPre5(0, 6, vi);
-  }
+  wasmEx.resetP5();
+  const nBefore = wasmEx.getNPre5();
+  const pre0 = new Uint8Array(memBuf, OFF_PREST, 20);
   let total = 0;
-  for (let p = 0; p <= 8; p++) total += p5TmpMeta[p].length;
+  for (let vi = 0; vi < 6; vi++) {
+    pre0.set(cx.views[vi].cc);
+    total = wasmEx.runScanPre5(vi);
+  }
+  const dn = wasmEx.getNPre5() - nBefore;
+  nPre5 += dn;
+  cost += dn * 0.14; // Calibrated for WASM scanPre5 speed!
+
+  // Bucket-sort by pr descending (8..0)
+  const counts = new Int32Array(9);
+  const p5Pr = _p5Pr.arr;
+  const p5Meta = _p5Meta.arr;
+  const p5Coord = _p5Coord.arr;
+  for (let i = 0; i < total; i++) counts[p5Pr[i]]++;
+  const offsets = new Int32Array(9);
+  let pos = 0;
+  for (let p = 8; p >= 0; p--) { offsets[p] = pos; pos += counts[p]; }
   const meta = new Int32Array(total);
   const coord = new Int32Array(total);
   const prArr = U8(total);
-  let pos = 0;
-  for (let p = 8; p >= 0; p--) {
-    const ms = p5TmpMeta[p];
-    const cs = p5TmpCoord[p];
-    for (let i = 0; i < ms.length; i++) {
-      meta[pos] = ms[i];
-      coord[pos] = cs[i];
-      prArr[pos] = p;
-      pos++;
-    }
-    ms.length = 0;
-    cs.length = 0;
+  for (let i = 0; i < total; i++) {
+    const p = p5Pr[i];
+    const dst = offsets[p]++;
+    meta[dst] = p5Meta[i];
+    coord[dst] = p5Coord[i];
+    prArr[dst] = p;
   }
   const q5 = { meta, coord, prArr, len: total };
   cx.q5Cache = q5;
@@ -1080,6 +1883,7 @@ function runPl5(cx, targetD1, d2Cap, sL, budget) {
       mlLeft(M[m4], tmp5B, edgeStack[0]);
       cpStack[0] = perm8ToIdx(edgeStack[0], 0);
       ussStack[0] = gUSS(edgeStack[0]);
+      coStack[0] = gT(edgeStack[0]);
       preMvBuf[0] = m4;
       preMvBuf[1] = m3;
       preMvBuf[2] = m2;
@@ -1116,9 +1920,10 @@ function getQ(cx, pl) {
       const r0 = R2[gS(cc) * E + gF(cc)] - 16;
       const cl = r0 >>> 4;
       const sy = r0 & 15;
-      const tw = tC[gT(cc) * 16 + sy];
+      const co = gT(cc);
+      const tw = tC[co * 16 + sy];
       const pr = gp(cl * T + tw);
-      if (pr <= maxKeepPr) q.push([vi, pi, cl, tw, sy, pr, perm8ToIdx(cc, 0), gUSS(cc)]);
+      if (pr <= maxKeepPr) q.push([vi, pi, cl, tw, sy, pr, perm8ToIdx(cc, 0), gUSS(cc), co]);
     }
   }
   q.sort((a, b) => b[5] - a[5]);
@@ -1156,6 +1961,7 @@ function runSlice(cx, pl, targetD1, d2Cap, sL, budget) {
       curPreMv = PRE_MV[pl][x[1]];
       cpStack[0] = x[6];
       ussStack[0] = x[7];
+      coStack[0] = x[8];
       if (pl) mlEdges(PRE_C[pl][x[1]], v.cc, edgeStack[0]);
       else edgeStack[0].set(v.cc);
       validCP = 0;
@@ -1176,7 +1982,7 @@ function runSlice(cx, pl, targetD1, d2Cap, sL, budget) {
 }
 
 // === Multi-Stage Schedule ===
-const TOTAL_BUDGET = Number(env.MAKEFUN_CAP || 38_000_000);
+const TOTAL_BUDGET = Number(env.MAKEFUN_CAP || 41_000_000);
 
 for (const [pl, maxD1, d2Cap, frac] of [
   [0, 10, 12, 0.02],
@@ -1195,70 +2001,67 @@ for (const [pl, maxD1, d2Cap, frac] of [
 }
 
 const SLICES = [
-  // 1) Fast K=12 on >= 19 (crush all 19-move cubes first)
-  [19, 0, 12, 10, 17, 0.04],
-  [19, 1, 11, 10, 17, 0.04],
-  [19, 2, 10, 10, 17, 0.04],
-  [19, 3, 9,  10, 17, 0.04],
-  [19, 4, 8,  10, 17, 0.04],
-  [19, 5, 7,  10, 17, 0.05],
+  // 1) Fast K=12 on >= 19 (crush all 19s first)
+  [19, 0, 12, 10, 17, 0.03],
+  [19, 1, 11, 10, 17, 0.03],
+  [19, 2, 10, 10, 17, 0.03],
+  [19, 3, 9,  10, 17, 0.03],
+  [19, 4, 8,  10, 17, 0.03],
+  [19, 5, 7,  10, 17, 0.04],
   // 2) Fast K=12 on 18 -> 17
-  [18, 0, 12, 10, 16, 0.04],
-  [18, 1, 11, 10, 16, 0.04],
-  [18, 2, 10, 10, 16, 0.04],
-  [18, 3, 9,  10, 16, 0.04],
-  [18, 4, 8,  10, 16, 0.04],
-  [18, 5, 7,  10, 16, 0.05],
-  // 3) Fast K=12 on 17 -> 16
-  [17, 0, 12, 10, 15, 0.04],
-  [17, 1, 11, 10, 15, 0.04],
-  [17, 2, 10, 10, 15, 0.04],
-  [17, 3, 9,  10, 15, 0.04],
-  [17, 4, 8,  10, 15, 0.04],
-  // 4) K=13 on >= 19 (finish any stubborn 19)
-  [19, 0, 13, 9,  18, 0.08],
-  [19, 1, 12, 9,  18, 0.07],
-  [19, 2, 11, 9,  18, 0.07],
-  [19, 3, 10, 9,  18, 0.06],
-  [19, 4, 9,  9,  18, 0.06],
-  [19, 5, 8,  9,  18, 0.07],
-  // 5) K=13 Round 1 on 18 -> 17 (balanced across pl=0..5 so none starve!)
-  [18, 0, 13, 9,  17, 0.045],
-  [18, 1, 12, 9,  17, 0.045],
-  [18, 2, 11, 9,  17, 0.045],
-  [18, 3, 10, 9,  17, 0.045],
-  [18, 4, 9,  9,  17, 0.040],
-  [18, 5, 8,  9,  17, 0.045],
-  // 6) K=13 Round 1 on 17 -> 16 (high marginal score +4.7k/step!)
-  [17, 0, 13, 9,  16, 0.040],
-  [17, 1, 12, 9,  16, 0.040],
-  [17, 2, 11, 9,  16, 0.040],
-  [17, 3, 10, 9,  16, 0.040],
-  [17, 4, 9,  9,  16, 0.035],
-  // 7) K=13 Round 2 on 18 -> 17 (finish remaining cursor!)
-  [18, 0, 13, 9,  17, 0.08],
-  [18, 1, 12, 9,  17, 0.08],
-  [18, 2, 11, 9,  17, 0.08],
-  [18, 3, 10, 9,  17, 0.08],
-  [18, 4, 9,  9,  17, 0.06],
-  [18, 5, 8,  9,  17, 0.08],
-  // 8) K=13 Round 2 on 17 -> 16
-  [17, 0, 13, 9,  16, 0.08],
-  [17, 1, 12, 9,  16, 0.08],
-  [17, 2, 11, 9,  16, 0.08],
-  [17, 3, 10, 9,  16, 0.08],
-  [17, 4, 9,  9,  16, 0.06],
-  // 9) Leftover: 16 -> 15 (K=12) then K=14 fallback on 19/18/17
-  [16, 0, 12, 9,  15, 0.05],
-  [16, 1, 11, 9,  15, 0.05],
-  [16, 2, 10, 9,  15, 0.05],
-  [16, 3, 9,  9,  15, 0.05],
-  [16, 4, 8,  9,  15, 0.05],
-  [19, 0, 14, 9,  18, 0.25],
-  [18, 0, 14, 9,  17, 0.25],
-  [17, 0, 14, 9,  16, 0.25],
-  [18, 1, 13, 9,  17, 0.25],
-  [17, 1, 13, 9,  16, 0.25],
+  [18, 0, 12, 10, 16, 0.03],
+  [18, 1, 11, 10, 16, 0.03],
+  [18, 2, 10, 10, 16, 0.03],
+  [18, 3, 9,  10, 16, 0.03],
+  [18, 4, 8,  10, 16, 0.03],
+  [18, 5, 7,  10, 16, 0.04],
+  // 3) Fast K=12 on 17 -> 16 (zero scanPre5!)
+  [17, 0, 12, 10, 15, 0.03],
+  [17, 1, 11, 10, 15, 0.03],
+  [17, 2, 10, 10, 15, 0.03],
+  [17, 3, 9,  10, 15, 0.03],
+  [17, 4, 8,  10, 15, 0.03],
+  // 4) K=13 on >= 19 (fast with hCorner!)
+  [19, 0, 13, 9,  18, 0.06],
+  [19, 1, 12, 9,  18, 0.05],
+  [19, 2, 11, 9,  18, 0.05],
+  [19, 3, 10, 9,  18, 0.05],
+  [19, 4, 9,  9,  18, 0.04],
+  [19, 5, 8,  9,  18, 0.05],
+  // 5) K=13 on 18 -> 17 (compact so K=14 gets budget!)
+  [18, 0, 13, 9,  17, 0.035],
+  [18, 1, 12, 9,  17, 0.035],
+  [18, 2, 11, 9,  17, 0.035],
+  [18, 3, 10, 9,  17, 0.030],
+  [18, 4, 9,  9,  17, 0.025],
+  [18, 5, 8,  9,  17, 0.030],
+  // 6) K=13 on 17 -> 16
+  [17, 0, 13, 9,  16, 0.030],
+  [17, 1, 12, 9,  16, 0.030],
+  [17, 2, 11, 9,  16, 0.030],
+  [17, 3, 10, 9,  16, 0.025],
+  [17, 4, 9,  9,  16, 0.020],
+  // 7) K=14 NUCLEAR TIER (powered by 3MB Sym16 hCorner pruning!)
+  // First crush any remaining 19 -> 18, then 18 -> 17, then 17 -> 16
+  [19, 0, 14, 8,  18, 0.15],
+  [19, 1, 13, 8,  18, 0.12],
+  [18, 0, 14, 8,  17, 0.12],
+  [18, 1, 13, 8,  17, 0.10],
+  [18, 2, 12, 8,  17, 0.10],
+  [18, 3, 11, 8,  17, 0.10],
+  [17, 0, 14, 8,  16, 0.12],
+  [17, 1, 13, 8,  16, 0.10],
+  [17, 2, 12, 8,  16, 0.10],
+  [17, 3, 11, 8,  16, 0.10],
+  // 8) Leftover: 16 -> 15 (K=12..13), then deep K=14 Round 2 on 18/17
+  [16, 0, 13, 8,  15, 0.08],
+  [16, 1, 12, 8,  15, 0.08],
+  [16, 2, 11, 8,  15, 0.08],
+  [16, 3, 10, 8,  15, 0.08],
+  [18, 0, 14, 8,  17, 0.25],
+  [18, 1, 13, 8,  17, 0.25],
+  [17, 0, 14, 8,  16, 0.25],
+  [17, 1, 13, 8,  16, 0.25],
 ];
 
 for (const [minL, pl, d1Max, d2Cap, sL, frac] of SLICES) {
@@ -1289,13 +2092,14 @@ if (PROFILE) {
     JSON.stringify({
       p1_ms: Math.round(tP1 - tStart),
       p2_ms: Math.round(tP2 - tP1),
+      hc_ms: Math.round(tHc1 - tHc0),
       search_ms: Math.round(tEnd - tP2),
       total_ms: Math.round(tEnd - tStart),
-      nInner,
-      nRm1,
-      nLeaf,
-      nLeafPass,
-      nP2,
+      nInner: wasmEx.getStats(0),
+      nRm1: wasmEx.getStats(1),
+      nLeaf: wasmEx.getStats(2),
+      nLeafPass: wasmEx.getStats(3),
+      nP2: wasmEx.getStats(4),
       nPre5,
       cost: Math.round(cost),
       lens: cubes.map((c) => c.bestLen),
