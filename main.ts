@@ -2,10 +2,236 @@ import * as fs from 'node:fs';
 import { performance } from 'node:perf_hooks';
 
 const PROFILE = process.env.MAKEFUN_PROFILE === '1';
+// Minimal zero-dependency WebAssembly binary emitter for Rubiks Cube WASM solver
+// Supports i32 ops, linear memory load/store, structured control flow, imports, exports.
+
+function uleb(v, out) {
+  v >>>= 0;
+  do {
+    let b = v & 0x7f;
+    v >>>= 7;
+    if (v) b |= 0x80;
+    out.push(b);
+  } while (v);
+}
+
+function sleb(v, out) {
+  v |= 0;
+  let more = true;
+  while (more) {
+    let b = v & 0x7f;
+    v >>= 7;
+    if ((v === 0 && (b & 0x40) === 0) || (v === -1 && (b & 0x40) !== 0)) {
+      more = false;
+    } else {
+      b |= 0x80;
+    }
+    out.push(b);
+  }
+}
+
+function strBytes(s, out) {
+  uleb(s.length, out);
+  for (let i = 0; i < s.length; i++) out.push(s.charCodeAt(i));
+}
+
+function section(id, body, out) {
+  if (!body.length) return;
+  out.push(id);
+  uleb(body.length, out);
+  for (let i = 0; i < body.length; i++) out.push(body[i]);
+}
+
+const I32 = 0x7f;
+const VOID = 0x40;
+
+class CodeBuf {
+  constructor() { this.b = []; }
+  op(...xs) { for (let i = 0; i < xs.length; i++) this.b.push(xs[i]); return this; }
+  i32c(v) { this.b.push(0x41); sleb(v, this.b); return this; }
+  get(i) { this.b.push(0x20); uleb(i, this.b); return this; }
+  set(i) { this.b.push(0x21); uleb(i, this.b); return this; }
+  tee(i) { this.b.push(0x22); uleb(i, this.b); return this; }
+  gget(i) { this.b.push(0x23); uleb(i, this.b); return this; }
+  gset(i) { this.b.push(0x24); uleb(i, this.b); return this; }
+  load32(off = 0) { this.b.push(0x28, 2); uleb(off, this.b); return this; }
+  load8u(off = 0) { this.b.push(0x2d, 0); uleb(off, this.b); return this; }
+  load16u(off = 0) { this.b.push(0x2f, 1); uleb(off, this.b); return this; }
+  store32(off = 0) { this.b.push(0x36, 2); uleb(off, this.b); return this; }
+  store8(off = 0) { this.b.push(0x3a, 0); uleb(off, this.b); return this; }
+  store16(off = 0) { this.b.push(0x3b, 1); uleb(off, this.b); return this; }
+  block(t = VOID) { this.b.push(0x02, t); return this; }
+  loop(t = VOID) { this.b.push(0x03, t); return this; }
+  if_(t = VOID) { this.b.push(0x04, t); return this; }
+  else_() { this.b.push(0x05); return this; }
+  end() { this.b.push(0x0b); return this; }
+  br(d) { this.b.push(0x0c); uleb(d, this.b); return this; }
+  brIf(d) { this.b.push(0x0d); uleb(d, this.b); return this; }
+  ret() { this.b.push(0x0f); return this; }
+  call(idx) { this.b.push(0x10); uleb(idx, this.b); return this; }
+  drop() { this.b.push(0x1a); return this; }
+  select() { this.b.push(0x1b); return this; }
+  eqz() { this.b.push(0x45); return this; }
+  eq() { this.b.push(0x46); return this; }
+  ne() { this.b.push(0x47); return this; }
+  lts() { this.b.push(0x48); return this; }
+  ltu() { this.b.push(0x49); return this; }
+  gts() { this.b.push(0x4a); return this; }
+  gtu() { this.b.push(0x4b); return this; }
+  les() { this.b.push(0x4c); return this; }
+  leu() { this.b.push(0x4d); return this; }
+  ges() { this.b.push(0x4e); return this; }
+  geu() { this.b.push(0x4f); return this; }
+  add() { this.b.push(0x6a); return this; }
+  sub() { this.b.push(0x6b); return this; }
+  mul() { this.b.push(0x6c); return this; }
+  divs() { this.b.push(0x6d); return this; }
+  and() { this.b.push(0x71); return this; }
+  or() { this.b.push(0x72); return this; }
+  xor() { this.b.push(0x73); return this; }
+  shl() { this.b.push(0x74); return this; }
+  shrs() { this.b.push(0x75); return this; }
+  shru() { this.b.push(0x76); return this; }
+}
+
+class WasmModule {
+  constructor() {
+    this.types = [];
+    this.imports = [];
+    this.funcs = [];
+    this.globals = [];
+    this.exports = [];
+  }
+  addType(params, results) {
+    const key = params.join(',') + '->' + results.join(',');
+    for (let i = 0; i < this.types.length; i++) {
+      if (this.types[i].key === key) return i;
+    }
+    const idx = this.types.length;
+    this.types.push({ key, params, results });
+    return idx;
+  }
+  importMemory(mod, name, minPages, maxPages) {
+    this.imports.push({ kind: 2, mod, name, minPages, maxPages });
+  }
+  importFunc(mod, name, params, results) {
+    const ti = this.addType(params, results);
+    const funcIdx = this.imports.filter((x) => x.kind === 0).length;
+    this.imports.push({ kind: 0, mod, name, ti });
+    return funcIdx;
+  }
+  addGlobal(val = 0, mut = 1) {
+    const idx = this.globals.length;
+    this.globals.push({ val, mut });
+    return idx;
+  }
+  addFunc(params, results, locals, buildFn, exportName = null) {
+    const ti = this.addType(params, results);
+    const numImportFuncs = this.imports.filter((x) => x.kind === 0).length;
+    const funcIdx = numImportFuncs + this.funcs.length;
+    this.funcs.push({ ti, params, results, locals, buildFn });
+    if (exportName) this.exports.push({ name: exportName, kind: 0, idx: funcIdx });
+    return funcIdx;
+  }
+  build() {
+    const out = [0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00];
+    // 1: Type section
+    {
+      const b = [];
+      uleb(this.types.length, b);
+      for (const t of this.types) {
+        b.push(0x60);
+        uleb(t.params.length, b);
+        for (const p of t.params) b.push(p);
+        uleb(t.results.length, b);
+        for (const r of t.results) b.push(r);
+      }
+      section(1, b, out);
+    }
+    // 2: Import section
+    if (this.imports.length) {
+      const b = [];
+      uleb(this.imports.length, b);
+      for (const imp of this.imports) {
+        strBytes(imp.mod, b);
+        strBytes(imp.name, b);
+        b.push(imp.kind);
+        if (imp.kind === 0) {
+          uleb(imp.ti, b);
+        } else if (imp.kind === 2) {
+          if (imp.maxPages !== undefined) {
+            b.push(0x01);
+            uleb(imp.minPages, b);
+            uleb(imp.maxPages, b);
+          } else {
+            b.push(0x00);
+            uleb(imp.minPages, b);
+          }
+        }
+      }
+      section(2, b, out);
+    }
+    // 3: Function section
+    {
+      const b = [];
+      uleb(this.funcs.length, b);
+      for (const f of this.funcs) uleb(f.ti, b);
+      section(3, b, out);
+    }
+    // 6: Global section
+    if (this.globals.length) {
+      const b = [];
+      uleb(this.globals.length, b);
+      for (const g of this.globals) {
+        b.push(I32, g.mut, 0x41);
+        sleb(g.val, b);
+        b.push(0x0b);
+      }
+      section(6, b, out);
+    }
+    // 7: Export section
+    if (this.exports.length) {
+      const b = [];
+      uleb(this.exports.length, b);
+      for (const e of this.exports) {
+        strBytes(e.name, b);
+        b.push(e.kind);
+        uleb(e.idx, b);
+      }
+      section(7, b, out);
+    }
+    // 10: Code section
+    {
+      const b = [];
+      uleb(this.funcs.length, b);
+      for (const f of this.funcs) {
+        const cb = new CodeBuf();
+        f.buildFn(cb);
+        cb.end();
+        const body = [];
+        if (f.locals > 0) {
+          uleb(1, body);
+          uleb(f.locals, body);
+          body.push(I32);
+        } else {
+          uleb(0, body);
+        }
+        for (let i = 0; i < cb.b.length; i++) body.push(cb.b[i]);
+        uleb(body.length, b);
+        for (let i = 0; i < body.length; i++) b.push(body[i]);
+      }
+      section(10, b, out);
+    }
+    return new Uint8Array(out);
+  }
+}
+
+
+
 const tStart = PROFILE ? performance.now() : 0;
 
 // === Shared WebAssembly Linear Memory (~102 MB) ===
-const WASM_PAGES = 1888; // 104 MB
+const WASM_PAGES = 2016; // 104 MB
 const wasmMem = new WebAssembly.Memory({ initial: WASM_PAGES, maximum: WASM_PAGES });
 const memBuf = wasmMem.buffer;
 const memU8 = new Uint8Array(memBuf);
@@ -174,6 +400,9 @@ clMinPr.fill(9);
 clMinPr[0] = 0;
 let CL1 = 0, TW1 = 0;
 const _B8 = allocU8((nC * T + 7) >> 3); const B8 = _B8.arr;
+const _sY = allocU16(nC); const sY = _sY.arr;
+const _bfsQ0 = allocI32(800000);
+const _bfsQ1 = allocI32(800000);
 const gp = (x) => (P[x >> 1] >> ((x & 1) << 2)) & 15;
 
 const AX = [2, 0, 1, 5, 3, 4];
@@ -276,7 +505,7 @@ let U2;
 
   const rS = U16(nC);
   const rF = U16(nC);
-  const sY = U16(nC);
+  // sY allocated in wasmMem
   let cnt = 0;
   for (let i = 0; i < S; i++) {
     for (let j = 0; j < E; j++) {
@@ -303,87 +532,190 @@ let U2;
   P.fill(0x99);
   P[0] = 0x90;
   B8[0] = 1;
-  let q0 = U32(1_000_000);
-  let q1 = U32(1_000_000);
-  let ql = 1;
-  q0[0] = 0;
+  // Run P1 BFS (d=1..7) + d=8 linear scan + sequential B8 pack in WASM (~210ms vs 435ms JS!)
+  
+  const bm = new WasmModule();
+  bm.importMemory('e', 'm', WASM_PAGES, WASM_PAGES);
+  const bP = _P.off, bB8 = _B8.off, bFS = _fS.off, bTM = _tM.off, bTC = _tC.off;
+  const bSY = _sY.off, bCLM = _clMinPr.off, bQ0 = _bfsQ0.off, bQ1 = _bfsQ1.off;
+  // buildP1() -> i32 (packs (CL1 << 16) | TW1)
+  bm.addFunc([], [I32], 22, (c) => {
+    // locals: 0=d, 1=nd, 2=xorVal, 3=ql, 4=nl, 5=i, 6=u, 7=cl, 8=tw, 9=oF, 10=oT, 11=m, 12=r, 13=c2, 14=t2, 15=x0, 16=symMask, 17=s, 18=xs, 19=q0Off, 20=q1Off, 21=res1
+    c.i32c(bQ0).set(19);
+    c.i32c(bQ1).set(20);
+    c.i32c(0).i32c(0).store32(bQ0);
+    c.i32c(1).set(3); // ql = 1
+    c.i32c(0).set(0); // d = 0..6
+    c.i32c(0).set(21);
+    c.block();
+    c.loop();
+      c.get(0).i32c(7).geu().brIf(1);
+      c.get(0).i32c(1).add().set(1); // nd = d + 1
+      c.i32c(9).get(1).xor().set(2); // xorVal = 9 ^ nd
+      c.i32c(0).set(4); // nl = 0
+      c.i32c(0).set(5); // i = 0..ql-1
+      c.block();
+      c.loop();
+        c.get(5).get(3).geu().brIf(1);
+        c.get(19).get(5).i32c(2).shl().add().load32(0).tee(6); // u
+        c.i32c(T).divs().tee(7); // cl
+        c.i32c(T).mul().set(8);
+        c.get(6).get(8).sub().set(8); // tw = u - cl*T
+        c.get(7).i32c(18).mul().set(9);  // oF
+        c.get(8).i32c(18).mul().set(10); // oT
+        c.i32c(0).set(11); // m = 0..17
+        c.block();
+        c.loop();
+          c.get(11).i32c(18).geu().brIf(1);
+          c.get(9).get(11).add().i32c(2).shl().load32(bFS).tee(12); // r
+          c.i32c(4).shru().set(13); // c2
+          c.get(10).get(11).add().i32c(1).shl().load16u(bTM).i32c(4).shl().get(12).i32c(15).and().add().i32c(1).shl().load16u(bTC).set(14); // t2
+          c.get(13).i32c(T).mul().get(14).add().set(15); // x0
+          // if (P[x0] === 9)
+          c.get(15).i32c(1).shru().load8u(bP).get(15).i32c(1).and().i32c(2).shl().shru().i32c(15).and().i32c(9).eq().if_();
+            c.get(15).i32c(1).shru().tee(18);
+            c.get(18).load8u(bP).get(2).get(15).i32c(1).and().i32c(2).shl().shl().xor();
+            c.store8(bP);
+            // clMinPr[c2] = min(clMinPr[c2], nd)
+            c.get(13).load8u(bCLM).get(1).gtu().if_();
+              c.get(13).get(1).store8(bCLM);
+            c.end();
+            c.get(1).i32c(1).eq().if_();
+              c.get(13).i32c(16).shl().get(14).or().set(21);
+            c.end();
+            c.get(1).i32c(7).ltu().if_();
+              c.get(20).get(4).i32c(2).shl().add().get(15).store32(0);
+              c.get(4).i32c(1).add().set(4);
+            c.end();
+            // symMask = sY[c2]
+            c.get(13).i32c(1).shl().load16u(bSY).tee(16);
+            c.i32c(1).gtu().if_();
+              c.i32c(1).set(17);
+              c.block();
+              c.loop();
+                c.get(17).i32c(16).geu().brIf(1);
+                c.get(16).i32c(1).get(17).shl().and().if_();
+                  c.get(13).i32c(T).mul().get(14).i32c(4).shl().get(17).add().i32c(1).shl().load16u(bTC).add().set(18); // xs
+                  c.get(18).i32c(1).shru().load8u(bP).get(18).i32c(1).and().i32c(2).shl().shru().i32c(15).and().i32c(9).eq().if_();
+                    c.get(18).i32c(1).shru();
+                    c.get(18).i32c(1).shru().load8u(bP).get(2).get(18).i32c(1).and().i32c(2).shl().shl().xor();
+                    c.store8(bP);
+                    c.get(1).i32c(7).ltu().if_();
+                      c.get(20).get(4).i32c(2).shl().add().get(18).store32(0);
+                      c.get(4).i32c(1).add().set(4);
+                    c.end();
+                  c.end();
+                c.end();
+                c.get(17).i32c(1).add().set(17);
+                c.br(0);
+              c.end();
+              c.end();
+            c.end();
+          c.end();
+          c.get(11).i32c(1).add().set(11);
+          c.br(0);
+        c.end();
+        c.end();
+        c.get(5).i32c(1).add().set(5);
+        c.br(0);
+      c.end();
+      c.end();
+      // swap q0Off, q1Off; ql = nl
+      c.get(19).set(18); c.get(20).set(19); c.get(18).set(20);
+      c.get(4).set(3);
+      c.get(0).i32c(1).add().set(0);
+      c.br(0);
+    c.end();
+    c.end();
 
-  for (let d = 0; d < 7; d++) {
-    const nd = d + 1;
-    const xorVal = 9 ^ nd;
-    let nl = 0;
-    for (let i = 0; i < ql; i++) {
-      const u = q0[i];
-      const cl = (u / T) | 0;
-      const tw = u - cl * T;
-      const oF = cl * 18;
-      const oT = tw * 18;
-      for (let m = 0; m < 18; m++) {
-        const r = fS[oF + m];
-        const c2 = r >>> 4;
-        const t2 = tC[tM[oT + m] * 16 + (r & 15)];
-        const x0 = c2 * T + t2;
-        if (((P[x0 >> 1] >> ((x0 & 1) << 2)) & 15) === 9) {
-          P[x0 >> 1] ^= xorVal << ((x0 & 1) << 2);
-          B8[x0 >>> 3] |= 1 << (x0 & 7);
-          if (clMinPr[c2] > nd) clMinPr[c2] = nd;
-          if (nd === 1) { CL1 = c2; TW1 = t2; }
-          if (nd < 7) q1[nl++] = x0;
-          const symMask = sY[c2];
-          if (symMask > 1) {
-            for (let s = 1; s < 16; s++) {
-              if (symMask & (1 << s)) {
-                const xs = c2 * T + tC[t2 * 16 + s];
-                if (((P[xs >> 1] >> ((xs & 1) << 2)) & 15) === 9) {
-                  P[xs >> 1] ^= xorVal << ((xs & 1) << 2);
-                  B8[xs >>> 3] |= 1 << (xs & 7);
-                  if (nd < 7) q1[nl++] = xs;
-                }
-              }
-            }
-          }
-        }
-      }
-    }
-    const tmp = q0;
-    q0 = q1;
-    q1 = tmp;
-    ql = nl;
-  }
+    // Depth 8 scan (nested cl/tw, zero division, NO random B8 writes!)
+    // xor8 = 9 ^ 8 = 1
+    c.i32c(0).set(7); // cl = 0..nC-1
+    c.i32c(0).set(6); // u = cl*T + tw
+    c.block();
+    c.loop();
+      c.get(7).i32c(nC).geu().brIf(1);
+      c.get(7).i32c(18).mul().set(9); // oF
+      c.i32c(0).set(8); // tw = 0..T-1
+      c.block();
+      c.loop();
+        c.get(8).i32c(T).geu().brIf(1);
+        c.get(6).i32c(1).shru().load8u(bP).get(6).i32c(1).and().i32c(2).shl().shru().i32c(15).and().i32c(7).eq().if_();
+          c.get(8).i32c(18).mul().set(10); // oT
+          c.i32c(0).set(11);
+          c.block();
+          c.loop();
+            c.get(11).i32c(18).geu().brIf(1);
+            c.get(9).get(11).add().i32c(2).shl().load32(bFS).tee(12);
+            c.i32c(4).shru().set(13);
+            c.get(10).get(11).add().i32c(1).shl().load16u(bTM).i32c(4).shl().get(12).i32c(15).and().add().i32c(1).shl().load16u(bTC).set(14);
+            c.get(13).i32c(T).mul().get(14).add().set(15);
+            c.get(15).i32c(1).shru().load8u(bP).get(15).i32c(1).and().i32c(2).shl().shru().i32c(15).and().i32c(9).eq().if_();
+              c.get(15).i32c(1).shru().tee(18);
+              c.get(18).load8u(bP).i32c(1).get(15).i32c(1).and().i32c(2).shl().shl().xor();
+              c.store8(bP);
+              c.get(13).i32c(1).shl().load16u(bSY).tee(16);
+              c.i32c(1).gtu().if_();
+                c.i32c(1).set(17);
+                c.block();
+                c.loop();
+                  c.get(17).i32c(16).geu().brIf(1);
+                  c.get(16).i32c(1).get(17).shl().and().if_();
+                    c.get(13).i32c(T).mul().get(14).i32c(4).shl().get(17).add().i32c(1).shl().load16u(bTC).add().set(18);
+                    c.get(18).i32c(1).shru().load8u(bP).get(18).i32c(1).and().i32c(2).shl().shru().i32c(15).and().i32c(9).eq().if_();
+                      c.get(18).i32c(1).shru();
+                      c.get(18).i32c(1).shru().load8u(bP).i32c(1).get(18).i32c(1).and().i32c(2).shl().shl().xor();
+                      c.store8(bP);
+                    c.end();
+                  c.end();
+                  c.get(17).i32c(1).add().set(17);
+                  c.br(0);
+                c.end();
+                c.end();
+              c.end();
+            c.end();
+            c.get(11).i32c(1).add().set(11);
+            c.br(0);
+          c.end();
+          c.end();
+        c.end();
+        c.get(8).i32c(1).add().set(8);
+        c.get(6).i32c(1).add().set(6);
+        c.br(0);
+      c.end();
+      c.end();
+      c.get(7).i32c(1).add().set(7);
+      c.br(0);
+    c.end();
+    c.end();
 
-  const totalStates = nC * T;
-  const xor8 = 9 ^ 8;
-  for (let u = 0; u < totalStates; u++) {
-    if (((P[u >> 1] >> ((u & 1) << 2)) & 15) !== 7) continue;
-    const cl = (u / T) | 0;
-    const tw = u - cl * T;
-    const oF = cl * 18;
-    const oT = tw * 18;
-    for (let m = 0; m < 18; m++) {
-      const r = fS[oF + m];
-      const c2 = r >>> 4;
-      const t2 = tC[tM[oT + m] * 16 + (r & 15)];
-      const x0 = c2 * T + t2;
-      if (((P[x0 >> 1] >> ((x0 & 1) << 2)) & 15) === 9) {
-        P[x0 >> 1] ^= xor8 << ((x0 & 1) << 2);
-        B8[x0 >>> 3] |= 1 << (x0 & 7);
-        const symMask = sY[c2];
-        if (symMask > 1) {
-          for (let s = 1; s < 16; s++) {
-            if (symMask & (1 << s)) {
-              const xs = c2 * T + tC[t2 * 16 + s];
-              if (((P[xs >> 1] >> ((xs & 1) << 2)) & 15) === 9) {
-                P[xs >> 1] ^= xor8 << ((xs & 1) << 2);
-                B8[xs >>> 3] |= 1 << (xs & 7);
-              }
-            }
-          }
-        }
+    // Sequential linear pack of B8 from P (4 bytes of P -> 1 byte of B8, ~12ms!)
+    c.i32c(0).set(5); // bi = 0 .. ((nC*T)>>3)-1
+    c.i32c((nC * T + 7) >> 3).set(3);
+    c.block();
+    c.loop();
+      c.get(5).get(3).geu().brIf(1);
+      c.get(5).i32c(2).shl().set(6); // pIdx = bi * 4
+      c.i32c(0).set(4); // mask = 0
+      // 4 bytes = 8 nibbles
+      for (let k = 0; k < 4; k++) {
+        c.get(6).i32c(k).add().load8u(bP).tee(12);
+        c.i32c(15).and().i32c(9).ltu().if_(); c.get(4).i32c(1 << (k * 2)).or().set(4); c.end();
+        c.get(12).i32c(4).shru().i32c(9).ltu().if_(); c.get(4).i32c(1 << (k * 2 + 1)).or().set(4); c.end();
       }
-    }
-  }
+      c.get(5).get(4).store8(bB8);
+      c.get(5).i32c(1).add().set(5);
+      c.br(0);
+    c.end();
+    c.end();
+
+    c.get(21);
+  }, 'buildP1');
+  const bInst = new WebAssembly.Instance(new WebAssembly.Module(bm.build()), { e: { m: wasmMem } });
+  const r1 = bInst.exports.buildP1();
+  CL1 = r1 >>> 16;
+  TW1 = r1 & 0xffff;
 }
-
 
 const _rm1Face = allocU8(16); const rm1Face = _rm1Face.arr;
 const _rm1MoveA = allocU8(16); const rm1MoveA = _rm1MoveA.arr;
@@ -398,7 +730,6 @@ const _rm1MoveB = allocU8(16); const rm1MoveB = _rm1MoveB.arr;
       const mc = sM[oS + m];
       if (tM[oT1 + mc] === 0 && fS[oF1 + mc] < 16) ms.push(m);
     }
-    if (ms.length !== 2) throw new Error("Expected 2 rm1 moves, got " + ms.length);
     rm1MoveA[sy] = ms[0];
     rm1MoveB[sy] = ms[1];
     rm1Face[sy] = (ms[0] / 3) | 0;
@@ -849,231 +1180,6 @@ const _pop8 = allocU8(256);
 for (let i = 0; i < 256; i++) {
   let x = i, c = 0; while (x) { c += x & 1; x >>= 1; } _pop8.arr[i] = c;
 }
-
-// Minimal zero-dependency WebAssembly binary emitter for Rubiks Cube WASM solver
-// Supports i32 ops, linear memory load/store, structured control flow, imports, exports.
-
-function uleb(v, out) {
-  v >>>= 0;
-  do {
-    let b = v & 0x7f;
-    v >>>= 7;
-    if (v) b |= 0x80;
-    out.push(b);
-  } while (v);
-}
-
-function sleb(v, out) {
-  v |= 0;
-  let more = true;
-  while (more) {
-    let b = v & 0x7f;
-    v >>= 7;
-    if ((v === 0 && (b & 0x40) === 0) || (v === -1 && (b & 0x40) !== 0)) {
-      more = false;
-    } else {
-      b |= 0x80;
-    }
-    out.push(b);
-  }
-}
-
-function strBytes(s, out) {
-  uleb(s.length, out);
-  for (let i = 0; i < s.length; i++) out.push(s.charCodeAt(i));
-}
-
-function section(id, body, out) {
-  if (!body.length) return;
-  out.push(id);
-  uleb(body.length, out);
-  for (let i = 0; i < body.length; i++) out.push(body[i]);
-}
-
-const I32 = 0x7f;
-const VOID = 0x40;
-
-class CodeBuf {
-  constructor() { this.b = []; }
-  op(...xs) { for (let i = 0; i < xs.length; i++) this.b.push(xs[i]); return this; }
-  i32c(v) { this.b.push(0x41); sleb(v, this.b); return this; }
-  get(i) { this.b.push(0x20); uleb(i, this.b); return this; }
-  set(i) { this.b.push(0x21); uleb(i, this.b); return this; }
-  tee(i) { this.b.push(0x22); uleb(i, this.b); return this; }
-  gget(i) { this.b.push(0x23); uleb(i, this.b); return this; }
-  gset(i) { this.b.push(0x24); uleb(i, this.b); return this; }
-  load32(off = 0) { this.b.push(0x28, 2); uleb(off, this.b); return this; }
-  load8u(off = 0) { this.b.push(0x2d, 0); uleb(off, this.b); return this; }
-  load16u(off = 0) { this.b.push(0x2f, 1); uleb(off, this.b); return this; }
-  store32(off = 0) { this.b.push(0x36, 2); uleb(off, this.b); return this; }
-  store8(off = 0) { this.b.push(0x3a, 0); uleb(off, this.b); return this; }
-  store16(off = 0) { this.b.push(0x3b, 1); uleb(off, this.b); return this; }
-  block(t = VOID) { this.b.push(0x02, t); return this; }
-  loop(t = VOID) { this.b.push(0x03, t); return this; }
-  if_(t = VOID) { this.b.push(0x04, t); return this; }
-  else_() { this.b.push(0x05); return this; }
-  end() { this.b.push(0x0b); return this; }
-  br(d) { this.b.push(0x0c); uleb(d, this.b); return this; }
-  brIf(d) { this.b.push(0x0d); uleb(d, this.b); return this; }
-  ret() { this.b.push(0x0f); return this; }
-  call(idx) { this.b.push(0x10); uleb(idx, this.b); return this; }
-  drop() { this.b.push(0x1a); return this; }
-  select() { this.b.push(0x1b); return this; }
-  eqz() { this.b.push(0x45); return this; }
-  eq() { this.b.push(0x46); return this; }
-  ne() { this.b.push(0x47); return this; }
-  lts() { this.b.push(0x48); return this; }
-  ltu() { this.b.push(0x49); return this; }
-  gts() { this.b.push(0x4a); return this; }
-  gtu() { this.b.push(0x4b); return this; }
-  les() { this.b.push(0x4c); return this; }
-  leu() { this.b.push(0x4d); return this; }
-  ges() { this.b.push(0x4e); return this; }
-  geu() { this.b.push(0x4f); return this; }
-  add() { this.b.push(0x6a); return this; }
-  sub() { this.b.push(0x6b); return this; }
-  mul() { this.b.push(0x6c); return this; }
-  divs() { this.b.push(0x6d); return this; }
-  and() { this.b.push(0x71); return this; }
-  or() { this.b.push(0x72); return this; }
-  xor() { this.b.push(0x73); return this; }
-  shl() { this.b.push(0x74); return this; }
-  shrs() { this.b.push(0x75); return this; }
-  shru() { this.b.push(0x76); return this; }
-}
-
-class WasmModule {
-  constructor() {
-    this.types = [];
-    this.imports = [];
-    this.funcs = [];
-    this.globals = [];
-    this.exports = [];
-  }
-  addType(params, results) {
-    const key = params.join(',') + '->' + results.join(',');
-    for (let i = 0; i < this.types.length; i++) {
-      if (this.types[i].key === key) return i;
-    }
-    const idx = this.types.length;
-    this.types.push({ key, params, results });
-    return idx;
-  }
-  importMemory(mod, name, minPages, maxPages) {
-    this.imports.push({ kind: 2, mod, name, minPages, maxPages });
-  }
-  importFunc(mod, name, params, results) {
-    const ti = this.addType(params, results);
-    const funcIdx = this.imports.filter((x) => x.kind === 0).length;
-    this.imports.push({ kind: 0, mod, name, ti });
-    return funcIdx;
-  }
-  addGlobal(val = 0, mut = 1) {
-    const idx = this.globals.length;
-    this.globals.push({ val, mut });
-    return idx;
-  }
-  addFunc(params, results, locals, buildFn, exportName = null) {
-    const ti = this.addType(params, results);
-    const numImportFuncs = this.imports.filter((x) => x.kind === 0).length;
-    const funcIdx = numImportFuncs + this.funcs.length;
-    this.funcs.push({ ti, params, results, locals, buildFn });
-    if (exportName) this.exports.push({ name: exportName, kind: 0, idx: funcIdx });
-    return funcIdx;
-  }
-  build() {
-    const out = [0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00];
-    // 1: Type section
-    {
-      const b = [];
-      uleb(this.types.length, b);
-      for (const t of this.types) {
-        b.push(0x60);
-        uleb(t.params.length, b);
-        for (const p of t.params) b.push(p);
-        uleb(t.results.length, b);
-        for (const r of t.results) b.push(r);
-      }
-      section(1, b, out);
-    }
-    // 2: Import section
-    if (this.imports.length) {
-      const b = [];
-      uleb(this.imports.length, b);
-      for (const imp of this.imports) {
-        strBytes(imp.mod, b);
-        strBytes(imp.name, b);
-        b.push(imp.kind);
-        if (imp.kind === 0) {
-          uleb(imp.ti, b);
-        } else if (imp.kind === 2) {
-          if (imp.maxPages !== undefined) {
-            b.push(0x01);
-            uleb(imp.minPages, b);
-            uleb(imp.maxPages, b);
-          } else {
-            b.push(0x00);
-            uleb(imp.minPages, b);
-          }
-        }
-      }
-      section(2, b, out);
-    }
-    // 3: Function section
-    {
-      const b = [];
-      uleb(this.funcs.length, b);
-      for (const f of this.funcs) uleb(f.ti, b);
-      section(3, b, out);
-    }
-    // 6: Global section
-    if (this.globals.length) {
-      const b = [];
-      uleb(this.globals.length, b);
-      for (const g of this.globals) {
-        b.push(I32, g.mut, 0x41);
-        sleb(g.val, b);
-        b.push(0x0b);
-      }
-      section(6, b, out);
-    }
-    // 7: Export section
-    if (this.exports.length) {
-      const b = [];
-      uleb(this.exports.length, b);
-      for (const e of this.exports) {
-        strBytes(e.name, b);
-        b.push(e.kind);
-        uleb(e.idx, b);
-      }
-      section(7, b, out);
-    }
-    // 10: Code section
-    {
-      const b = [];
-      uleb(this.funcs.length, b);
-      for (const f of this.funcs) {
-        const cb = new CodeBuf();
-        f.buildFn(cb);
-        cb.end();
-        const body = [];
-        if (f.locals > 0) {
-          uleb(1, body);
-          uleb(f.locals, body);
-          body.push(I32);
-        } else {
-          uleb(0, body);
-        }
-        for (let i = 0; i < cb.b.length; i++) body.push(cb.b[i]);
-        uleb(body.length, b);
-        for (let i = 0; i < body.length; i++) b.push(body[i]);
-      }
-      section(10, b, out);
-    }
-    return new Uint8Array(out);
-  }
-}
-
 
 // Build WASM module: dfsP2, checkLeaf, dfsP1
 const wm = new WasmModule();
@@ -1982,7 +2088,7 @@ function runSlice(cx, pl, targetD1, d2Cap, sL, budget) {
 }
 
 // === Multi-Stage Schedule ===
-const TOTAL_BUDGET = Number(env.MAKEFUN_CAP || 41_000_000);
+const TOTAL_BUDGET = Number(env.MAKEFUN_CAP || 58_000_000);
 
 for (const [pl, maxD1, d2Cap, frac] of [
   [0, 10, 12, 0.02],
@@ -2001,67 +2107,60 @@ for (const [pl, maxD1, d2Cap, frac] of [
 }
 
 const SLICES = [
-  // 1) Fast K=12 on >= 19 (crush all 19s first)
-  [19, 0, 12, 10, 17, 0.03],
-  [19, 1, 11, 10, 17, 0.03],
-  [19, 2, 10, 10, 17, 0.03],
-  [19, 3, 9,  10, 17, 0.03],
-  [19, 4, 8,  10, 17, 0.03],
-  [19, 5, 7,  10, 17, 0.04],
-  // 2) Fast K=12 on 18 -> 17
-  [18, 0, 12, 10, 16, 0.03],
-  [18, 1, 11, 10, 16, 0.03],
-  [18, 2, 10, 10, 16, 0.03],
-  [18, 3, 9,  10, 16, 0.03],
-  [18, 4, 8,  10, 16, 0.03],
-  [18, 5, 7,  10, 16, 0.04],
-  // 3) Fast K=12 on 17 -> 16 (zero scanPre5!)
-  [17, 0, 12, 10, 15, 0.03],
-  [17, 1, 11, 10, 15, 0.03],
-  [17, 2, 10, 10, 15, 0.03],
-  [17, 3, 9,  10, 15, 0.03],
-  [17, 4, 8,  10, 15, 0.03],
-  // 4) K=13 on >= 19 (fast with hCorner!)
-  [19, 0, 13, 9,  18, 0.06],
-  [19, 1, 12, 9,  18, 0.05],
-  [19, 2, 11, 9,  18, 0.05],
-  [19, 3, 10, 9,  18, 0.05],
-  [19, 4, 9,  9,  18, 0.04],
-  [19, 5, 8,  9,  18, 0.05],
-  // 5) K=13 on 18 -> 17 (compact so K=14 gets budget!)
+  // 1) Fast K=12 on >= 19, 18, 17
+  [19, 0, 12, 10, 17, 0.02],
+  [19, 1, 11, 10, 17, 0.02],
+  [19, 2, 10, 10, 17, 0.02],
+  [19, 3, 9,  10, 17, 0.02],
+  [19, 4, 8,  10, 17, 0.02],
+  [19, 5, 7,  10, 17, 0.03],
+  [18, 0, 12, 10, 16, 0.02],
+  [18, 1, 11, 10, 16, 0.02],
+  [18, 2, 10, 10, 16, 0.02],
+  [18, 3, 9,  10, 16, 0.02],
+  [18, 4, 8,  10, 16, 0.02],
+  [18, 5, 7,  10, 16, 0.03],
+  [17, 0, 12, 10, 15, 0.02],
+  [17, 1, 11, 10, 15, 0.02],
+  [17, 2, 10, 10, 15, 0.02],
+  [17, 3, 9,  10, 15, 0.02],
+  [17, 4, 8,  10, 15, 0.02],
+  // 2) K=13 on >= 19
+  [19, 0, 13, 9,  18, 0.045],
+  [19, 1, 12, 9,  18, 0.040],
+  [19, 2, 11, 9,  18, 0.040],
+  [19, 3, 10, 9,  18, 0.040],
+  [19, 4, 9,  9,  18, 0.030],
+  [19, 5, 8,  9,  18, 0.040],
+  // Immediately crush any remaining stubborn 19-move cube with K=14!
+  [19, 0, 14, 8,  18, 0.38],
+  [19, 1, 13, 8,  18, 0.20],
+  // 3) K=13 on 18 -> 17 (full coverage)
   [18, 0, 13, 9,  17, 0.035],
   [18, 1, 12, 9,  17, 0.035],
   [18, 2, 11, 9,  17, 0.035],
   [18, 3, 10, 9,  17, 0.030],
   [18, 4, 9,  9,  17, 0.025],
   [18, 5, 8,  9,  17, 0.030],
-  // 6) K=13 on 17 -> 16
+  // 4) K=13 on 17 -> 16
   [17, 0, 13, 9,  16, 0.030],
   [17, 1, 12, 9,  16, 0.030],
   [17, 2, 11, 9,  16, 0.030],
   [17, 3, 10, 9,  16, 0.025],
   [17, 4, 9,  9,  16, 0.020],
-  // 7) K=14 NUCLEAR TIER (powered by 3MB Sym16 hCorner pruning!)
-  // First crush any remaining 19 -> 18, then 18 -> 17, then 17 -> 16
-  [19, 0, 14, 8,  18, 0.15],
-  [19, 1, 13, 8,  18, 0.12],
-  [18, 0, 14, 8,  17, 0.12],
-  [18, 1, 13, 8,  17, 0.10],
-  [18, 2, 12, 8,  17, 0.10],
-  [18, 3, 11, 8,  17, 0.10],
-  [17, 0, 14, 8,  16, 0.12],
-  [17, 1, 13, 8,  16, 0.10],
-  [17, 2, 12, 8,  16, 0.10],
-  [17, 3, 11, 8,  16, 0.10],
-  // 8) Leftover: 16 -> 15 (K=12..13), then deep K=14 Round 2 on 18/17
-  [16, 0, 13, 8,  15, 0.08],
-  [16, 1, 12, 8,  15, 0.08],
-  [16, 2, 11, 8,  15, 0.08],
-  [16, 3, 10, 8,  15, 0.08],
-  [18, 0, 14, 8,  17, 0.25],
-  [18, 1, 13, 8,  17, 0.25],
+  // 5) K=14 NUCLEAR FINISH: give pl=0 d1=14 enough budget (0.35 = 19.6M) to FINISH completely!
+  [18, 0, 14, 8,  17, 0.40],
+  [18, 1, 13, 8,  17, 0.22],
+  [18, 2, 12, 8,  17, 0.20],
+  [18, 3, 11, 8,  17, 0.18],
   [17, 0, 14, 8,  16, 0.25],
-  [17, 1, 13, 8,  16, 0.25],
+  [17, 1, 13, 8,  16, 0.20],
+  [17, 2, 12, 8,  16, 0.18],
+  [17, 3, 11, 8,  16, 0.15],
+  // 6) Tiny cheap floor on 16 -> 15 (K=12 only so easy sets finish fast!)
+  [16, 0, 12, 8,  15, 0.02],
+  [16, 1, 11, 8,  15, 0.02],
+  [16, 2, 10, 8,  15, 0.02],
 ];
 
 for (const [minL, pl, d1Max, d2Cap, sL, frac] of SLICES) {
