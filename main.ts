@@ -954,7 +954,7 @@ const tHc1 = PROFILE ? performance.now() : 0;
 const MAX_PL = 4;
 const PRE_MV = [[[]]];
 const PRE_C = [[ID0]];
-for (let d = 1; d <= MAX_PL; d++) {
+for (let d = 1; d <= 3; d++) {
   const mvs = [];
   const cs = [];
   const prevMv = PRE_MV[d - 1];
@@ -1192,6 +1192,11 @@ const P6_MAX = 65536;
 const _p6Moves = allocI32(P6_MAX);
 const _p6Coord = allocI32(P6_MAX);
 const _p6Pr = allocU8(P6_MAX);
+const P4_MAX = 327680;
+const _p4Meta = allocI32(P4_MAX);
+const _p4Coord = allocI32(P4_MAX);
+const _p4Pr = allocU8(P4_MAX);
+const _p4Co = allocU16(P4_MAX);
 const _mEdge = allocU8(18 * 16);
 for (let m = 0; m < 18; m++) {
   for (let i = 0; i < 12; i++) _mEdge.arr[m * 16 + i] = M[m][8 + i] & 15;
@@ -1227,6 +1232,7 @@ const G_NP2 = wm.addGlobal(0);
 const G_P5CNT = wm.addGlobal(0);
 const G_P6CNT = wm.addGlobal(0);
 const G_NPRE6 = wm.addGlobal(0);
+const G_P4CNT = wm.addGlobal(0);
 const G_NPRE5 = wm.addGlobal(0);
 
 const OFF_P = _P.off;
@@ -1691,6 +1697,10 @@ const OFF_PREPATH6 = _wPrePath6.off;
 const OFF_P6MOVES = _p6Moves.off;
 const OFF_P6COORD = _p6Coord.off;
 const OFF_P6PR = _p6Pr.off;
+const OFF_P4META = _p4Meta.off;
+const OFF_P4COORD = _p4Coord.off;
+const OFF_P4PR = _p4Pr.off;
+const OFF_P4CO = _p4Co.off;
 
 const FN_SCANPRE5 = 7;
 
@@ -1937,6 +1947,111 @@ wm.addFunc([I32, I32], [], 19, (c) => {
 
 wm.addFunc([], [I32], 0, (c) => { c.i32c(0).gset(G_P6CNT); c.i32c(0).i32c(6).call(FN_SCANPRE6); c.gget(G_P6CNT); }, 'runScanPre6');
 wm.addFunc([], [I32], 0, (c) => { c.gget(G_NPRE6); }, 'getNPre6');
+
+// 15: scanPre4(depth=0, lf=1, vi=2) -> void (keeps ALL pr <= 9!)
+const FN_SCANPRE4 = 15;
+wm.addFunc([I32, I32, I32], [], 19, (c) => {
+  // locals: 3=srcOff, 4=len, 5=i, 6=m, 7=mcOff, 8=sMask, 9=fMask, 10=j, 11=x, 12=y, 13=r0, 14=cl, 15=sy, 16=twRaw/tw, 17=idx, 18=pr, 19=basePk, 20=dstOff, 21=twRawSave
+  c.get(0).i32c(3).eq().if_();
+    c.i32c(OFF_PREST + 3 * 24).set(3);
+    // basePk = m0 | (m1<<5) | (m2<<10) | (vi<<20)
+    c.i32c(0).load8u(OFF_PREPATH)
+      .i32c(1).load8u(OFF_PREPATH).i32c(5).shl().or()
+      .i32c(2).load8u(OFF_PREPATH).i32c(10).shl().or()
+      .get(2).i32c(20).shl().or().set(19);
+    c.get(1).load8u(OFF_NM1LEN).set(4);
+    c.i32c(0).set(5);
+    c.block();
+    c.loop();
+      c.get(5).get(4).geu().brIf(1);
+      c.get(1).i32c(18).mul().get(5).add().load8u(OFF_NM1M).set(6); // m3
+      // m3 becomes pre[0] (adjacent to Phase-2 G1), so skip G1 moves (f===0 || f===3 || m3%3===1)!
+      c.get(6).i32c(3).divs().tee(13);
+      c.eqz().get(13).i32c(3).eq().or().get(6).get(13).i32c(3).mul().sub().i32c(1).eq().or().if_();
+        c.get(5).i32c(1).add().set(5); c.br(1);
+      c.end();
+      c.get(6).i32c(24).mul().i32c(OFF_M20).add().set(7); // mcOff
+      c.i32c(0).set(8); c.i32c(0).set(9);
+      c.i32c(8).set(10);
+      c.block();
+      c.loop();
+        c.get(10).i32c(19).geu().brIf(1);
+        c.get(3).get(10).add().load8u(0).set(11);
+        c.get(7).get(11).i32c(15).and().i32c(8).add().add().load8u(0).set(12);
+        c.get(8).i32c(1).shl().get(12).i32c(15).and().i32c(7).gtu().or().set(8);
+        c.get(9).i32c(1).shl().get(12).get(11).xor().i32c(4).shru().i32c(1).and().or().set(9);
+        c.get(10).i32c(1).add().set(10); c.br(0);
+      c.end(); c.end();
+      c.get(3).i32c(19).add().load8u(0).i32c(15).and().i32c(8).add().get(7).add().load8u(0).i32c(15).and().i32c(7).gtu();
+      c.get(8).i32c(1).shl().or().set(8);
+      c.get(8).i32c(2).shl().load32(OFF_SM).i32c(E).mul().get(9).add().i32c(2).shl().load32(OFF_R2).i32c(16).sub().tee(13);
+      c.i32c(4).shru().set(14); // cl
+      c.get(13).i32c(15).and().set(15); // sy
+      c.i32c(0).set(16);
+      c.i32c(0).set(10);
+      c.block();
+      c.loop();
+        c.get(10).i32c(7).geu().brIf(1);
+        c.get(3).get(10).add().load8u(0).set(11);
+        c.get(7).get(11).i32c(7).and().add().load8u(0).get(11).i32c(24).and().add().i32c(3).shru().tee(12);
+        c.i32c(3).geu().if_(); c.get(12).i32c(3).sub().set(12); c.end();
+        c.get(16).i32c(3).mul().get(12).add().set(16);
+        c.get(10).i32c(1).add().set(10); c.br(0);
+      c.end(); c.end();
+      c.get(16).set(21); // save raw co!
+      c.get(16).i32c(4).shl().get(15).add().i32c(1).shl().load16u(OFF_TC).set(16); // tw
+      c.get(14).i32c(T).mul().get(16).add().set(17); // idx
+      c.get(17).i32c(1).shru().load8u(OFF_P).get(17).i32c(1).and().i32c(2).shl().shru().i32c(15).and().set(18); // pr (0..9)
+      c.gget(G_P4CNT).tee(10);
+      c.i32c(P4_MAX).ltu().if_();
+        c.get(10).i32c(2).shl().get(19).get(6).i32c(15).shl().or().store32(OFF_P4META);
+        c.get(10).i32c(2).shl().get(14).get(16).i32c(16).shl().or().get(15).i32c(28).shl().or().store32(OFF_P4COORD);
+        c.get(10).get(18).store8(OFF_P4PR);
+        c.get(10).i32c(1).shl().get(21).store16(OFF_P4CO);
+        c.get(10).i32c(1).add().gset(G_P4CNT);
+      c.end();
+      c.get(5).i32c(1).add().set(5); c.br(0);
+    c.end(); c.end();
+    c.ret();
+  c.end();
+
+  // depth < 3:
+  c.get(1).load8u(OFF_NM1LEN).set(4);
+  c.get(0).i32c(24).mul().i32c(OFF_PREST).add().set(3);
+  c.get(3).i32c(24).add().set(20);
+  c.i32c(0).set(5);
+  c.block();
+  c.loop();
+    c.get(5).get(4).geu().brIf(1);
+    c.get(1).i32c(18).mul().get(5).add().load8u(OFF_NM1M).set(6); // m
+
+    c.get(6).i32c(24).mul().i32c(OFF_M20).add().set(7);
+    c.i32c(0).set(10);
+    c.block();
+    c.loop();
+      c.get(10).i32c(8).geu().brIf(1);
+      c.get(3).get(10).add().load8u(0).set(11);
+      c.get(7).get(11).i32c(7).and().add().load8u(0).set(12);
+      c.get(12).get(11).i32c(24).and().add().i32c(3).shru().tee(13);
+      c.i32c(3).geu().if_(); c.get(13).i32c(3).sub().set(13); c.end();
+      c.get(20).get(10).add().get(12).i32c(7).and().get(13).i32c(3).shl().add().store8(0);
+      c.get(10).i32c(1).add().set(10); c.br(0);
+    c.end(); c.end();
+    c.i32c(8).set(10);
+    c.block();
+    c.loop();
+      c.get(10).i32c(20).geu().brIf(1);
+      c.get(3).get(10).add().load8u(0).set(11);
+      c.get(20).get(10).add().get(7).get(11).i32c(15).and().i32c(8).add().add().load8u(0).get(11).i32c(16).and().xor().store8(0);
+      c.get(10).i32c(1).add().set(10); c.br(0);
+    c.end(); c.end();
+    c.get(0).get(6).store8(OFF_PREPATH);
+    c.get(0).i32c(1).add().get(1).i32c(18).mul().get(5).add().load8u(OFF_NM1G).get(2).call(FN_SCANPRE4);
+    c.get(5).i32c(1).add().set(5); c.br(0);
+  c.end(); c.end();
+});
+wm.addFunc([I32], [I32], 0, (c) => { c.i32c(0).i32c(6).get(0).call(FN_SCANPRE4); c.gget(G_P4CNT); }, 'runScanPre4');
+wm.addFunc([], [], 0, (c) => { c.i32c(0).gset(G_P4CNT); }, 'resetP4');
 const wasmBytes = wm.build();
 const wasmInst = new WebAssembly.Instance(new WebAssembly.Module(wasmBytes), {
   e: {
@@ -2204,54 +2319,62 @@ function runPl6(cx, d2Cap, sL, budget) {
   }
 }
 
-function getQ4Flat(cx) {
+const preMv4 = new Array(4);
+function getQ4Wasm(cx) {
   let q = cx.qCache[4];
   if (q) return q;
-  const pcs = PRE_C[4];
-  const nMax = pcs.length * 6;
-  // Bucket by pr (0..9) in 2 passes or direct append into 10 compact Int32Arrays? Direct append into flat arrays + bucket order!
-  const meta = new Int32Array(nMax);
-  const coord = new Int32Array(nMax);
-  const prArr = new Uint8Array(nMax);
-  const coArr = new Uint16Array(nMax);
-  const counts = new Int32Array(10);
+  wasmEx.resetP4();
+  const preSt0 = new Uint8Array(memBuf, OFF_PREST, 20);
   let n = 0;
-  for (let pi = 0; pi < pcs.length; pi++) {
-    const pc = pcs[pi];
-    for (let vi = 0; vi < 6; vi++) {
-      const v = cx.views[vi];
-      const cc = ml(pc, v.cc, tmpB);
-      const r0 = R2[gS(cc) * E + gF(cc)] - 16;
-      const cl = r0 >>> 4;
-      const sy = r0 & 15;
-      const co = gT(cc);
-      const tw = tC[co * 16 + sy];
-      const pr = gp(cl * T + tw);
-      if (pr <= 9) {
-        meta[n] = (vi << 20) | pi;
-        coord[n] = cl | (tw << 16) | (sy << 28);
-        prArr[n] = pr;
-        coArr[n] = co;
-        counts[pr]++;
-        n++;
-      }
-    }
+  for (let vi = 0; vi < 6; vi++) {
+    preSt0.set(cx.views[vi].cc);
+    n = wasmEx.runScanPre4(vi);
   }
-  // Counting-sort by pr DESC (9 down to 0) into compact flat arrays of exact length n!
-  const offsets = new Int32Array(10);
+  const p4M = _p4Meta.arr, p4C = _p4Coord.arr, p4P = _p4Pr.arr, p4Co = _p4Co.arr;
+  // Bucket by (pr DESC, m3Idx ASC, vi ASC) -> natural PRE_C[4] order with 6-view interleaving!
+  const M3_IDX = new Uint8Array([0,0,0,0,0,1,2,0,3,0,0,0,4,0,5,6,0,7]);
+  const bCnt = new Int32Array(480); // 10 pr * 8 m3 * 6 vi
+  for (let i = 0; i < n; i++) {
+    const pk = p4M[i];
+    const m3i = M3_IDX[(pk >>> 15) & 31];
+    bCnt[p4P[i] * 48 + m3i * 6 + (pk >>> 20)]++;
+  }
+  const bOff = new Int32Array(480);
+  const bCur = new Int32Array(480);
   let off = 0;
-  for (let p = 9; p >= 0; p--) { offsets[p] = off; off += counts[p]; }
+  for (let b = 0; b < 480; b++) { bOff[b] = off; bCur[b] = off; off += bCnt[b]; }
+  const tmpIdx = new Int32Array(n);
+  for (let i = 0; i < n; i++) {
+    const pk = p4M[i];
+    const b = p4P[i] * 48 + M3_IDX[(pk >>> 15) & 31] * 6 + (pk >>> 20);
+    tmpIdx[bCur[b]++] = i;
+  }
   const sMeta = new Int32Array(n);
   const sCoord = new Int32Array(n);
   const sPr = new Uint8Array(n);
   const sCo = new Uint16Array(n);
-  for (let i = 0; i < n; i++) {
-    const p = prArr[i];
-    const dst = offsets[p]++;
-    sMeta[dst] = meta[i];
-    sCoord[dst] = coord[i];
-    sPr[dst] = p;
-    sCo[dst] = coArr[i];
+  let dst = 0;
+  for (let p = 9; p >= 0; p--) {
+    for (let m3i = 0; m3i < 8; m3i++) {
+      const base = p * 48 + m3i * 6;
+      const pos = [bOff[base], bOff[base+1], bOff[base+2], bOff[base+3], bOff[base+4], bOff[base+5]];
+      const end = [pos[0]+bCnt[base], pos[1]+bCnt[base+1], pos[2]+bCnt[base+2], pos[3]+bCnt[base+3], pos[4]+bCnt[base+4], pos[5]+bCnt[base+5]];
+      let active = true;
+      while (active) {
+        active = false;
+        for (let vi = 0; vi < 6; vi++) {
+          if (pos[vi] < end[vi]) {
+            const src = tmpIdx[pos[vi]++];
+            sMeta[dst] = p4M[src];
+            sCoord[dst] = p4C[src];
+            sPr[dst] = p;
+            sCo[dst] = p4Co[src];
+            dst++;
+            active = true;
+          }
+        }
+      }
+    }
   }
   q = { n, meta: sMeta, coord: sCoord, pr: sPr, co: sCo };
   cx.qCache[4] = q;
@@ -2264,10 +2387,11 @@ function runPl4(cx, targetD1, d2Cap, sL, budget) {
   if (cur[0] > targetD1) return;
   curCube = cx;
   curPl = 4;
+  curPreMv = preMv4;
   stopLen = sL;
   maxD2Allowed = d2Cap;
   curLim = cost + budget;
-  const q = getQ4Flat(cx);
+  const q = getQ4Wasm(cx);
   const { n, meta, coord, pr: prA, co: coA } = q;
 
   for (let d1 = cur[0]; d1 <= targetD1 && cx.bestLen > sL && cx.bestLen > d1 + 4 && cost < curLim; d1++) {
@@ -2282,21 +2406,21 @@ function runPl4(cx, targetD1, d2Cap, sL, budget) {
         completed = false;
         break;
       }
-      const m = meta[i];
-      const vi = m >>> 20;
-      const pi = m & 0xfffff;
+      const pk = meta[i];
+      const m0 = pk & 31, m1 = (pk >>> 5) & 31, m2 = (pk >>> 10) & 31, m3 = (pk >>> 15) & 31, vi = pk >>> 20;
       const cd = coord[i];
-      const cl = cd & 0xffff;
-      const tw = (cd >>> 16) & 0xfff;
-      const sy = cd >>> 28;
+      const cl = cd & 0xffff, tw = (cd >>> 16) & 0xfff, sy = cd >>> 28;
       const v = cx.views[vi];
       curAx = v.ax;
       curInv = v.isInv;
-      curPreMv = PRE_MV[4][pi];
-      const cc4 = ml(PRE_C[4][pi], v.cc, edgeStack[0]);
-      cpStack[0] = perm8ToIdx(cc4, 0);
-      ussStack[0] = gUSS(cc4);
+      mlLeft(M[m0], v.cc, tmp5A);
+      mlLeft(M[m1], tmp5A, tmp5B);
+      mlLeft(M[m2], tmp5B, tmp5A);
+      mlLeft(M[m3], tmp5A, edgeStack[0]);
+      cpStack[0] = perm8ToIdx(edgeStack[0], 0);
+      ussStack[0] = gUSS(edgeStack[0]);
       coStack[0] = coA[i];
+      preMv4[0] = m3; preMv4[1] = m2; preMv4[2] = m1; preMv4[3] = m0;
       validCP = 0;
       validEdge = 0;
       dfsP1(cl, tw, sy, d1, 6);
@@ -2477,7 +2601,7 @@ function runSlice(cx, pl, targetD1, d2Cap, sL, budget) {
 }
 
 // === Multi-Stage Schedule ===
-const TOTAL_BUDGET = Number(env.MAKEFUN_CAP || 55_000_000);
+const TOTAL_BUDGET = Number(env.MAKEFUN_CAP || 62_000_000);
 
 for (const [pl, maxD1, d2Cap, frac] of [
   [0, 10, 12, 0.02],
@@ -2531,14 +2655,14 @@ const SLICES = [
   [18, 1, 12, 9,  17, 0.030, 15],
   [18, 2, 11, 9,  17, 0.030, 15],
   [18, 3, 10, 9,  17, 0.026, 15],
-  [18, 4, 9,  9,  17, 0.020, 15],
+  [18, 4, 9,  9,  17, 0.034, 15],
   [18, 5, 8,  9,  17, 0.026, 15],
   // 5) ALL 17 -> 16 K=13 (cheap +4.7k/step!)
   [17, 0, 13, 9,  16, 0.028, 15],
   [17, 1, 12, 9,  16, 0.028, 15],
   [17, 2, 11, 9,  16, 0.028, 15],
   [17, 3, 10, 9,  16, 0.024, 15],
-  [17, 4, 9,  9,  16, 0.018, 15],
+  [17, 4, 9,  9,  16, 0.024, 15],
   [17, 5, 8,  9,  16, 0.018, 15],
   // 5.5) Finish remaining pl=6 views (vi=2..5) on stubborn hc0 <= 8 18-move cubes!
   [18, 6, 7,  8,  17, 0.088, 8],
