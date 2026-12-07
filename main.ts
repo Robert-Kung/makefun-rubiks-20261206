@@ -1,3 +1,6 @@
+import v8 from 'node:v8';
+v8.setFlagsFromString('--no-liftoff');
+v8.setFlagsFromString('--no-wasm-lazy-compilation');
 import * as fs from 'node:fs';
 import { performance } from 'node:perf_hooks';
 
@@ -231,7 +234,7 @@ class WasmModule {
 const tStart = PROFILE ? performance.now() : 0;
 
 // === Shared WebAssembly Linear Memory (~102 MB) ===
-const WASM_PAGES = 2016; // 104 MB
+const WASM_PAGES = 400 + 2016; // 104 MB
 const wasmMem = new WebAssembly.Memory({ initial: WASM_PAGES, maximum: WASM_PAGES });
 const memBuf = wasmMem.buffer;
 const memU8 = new Uint8Array(memBuf);
@@ -401,8 +404,8 @@ clMinPr[0] = 0;
 let CL1 = 0, TW1 = 0;
 const _B8 = allocU8((nC * T + 7) >> 3); const B8 = _B8.arr;
 const _sY = allocU16(nC); const sY = _sY.arr;
-const _bfsQ0 = allocI32(800000);
-const _bfsQ1 = allocI32(800000);
+const _bfsQ0 = allocI32(3_200_000);
+const _bfsQ1 = allocI32(3_200_000);
 const gp = (x) => (P[x >> 1] >> ((x & 1) << 2)) & 15;
 
 const AX = [2, 0, 1, 5, 3, 4];
@@ -877,9 +880,10 @@ const _cpR = allocI32(FACT8); const cpR = _cpR.arr;
 cpR.fill(-1);
 let nCpC = 0;
 const _HC = allocU8((2768 * T + 1) >> 1); const HC = _HC.arr;
+const _cpSymMask = allocU16(2800); const cpSymMask = _cpSymMask.arr;
+const _cpCM = allocI32(2800 * 18); const cpCM = _cpCM.arr;
 {
   const cpRep = new Int32Array(2800);
-  const cpSymMask = U16(2800);
   const c = U8(20);
   c.set(ID0);
   for (let cp = 0; cp < FACT8; cp++) {
@@ -896,7 +900,6 @@ const _HC = allocU8((2768 * T + 1) >> 1); const HC = _HC.arr;
     }
     cpSymMask[cls] = mask;
   }
-  const cpCM = new Int32Array(nCpC * 18);
   for (let cls = 0; cls < nCpC; cls++) {
     const rep = cpRep[cls];
     const base = cls * 18;
@@ -905,47 +908,84 @@ const _HC = allocU8((2768 * T + 1) >> 1); const HC = _HC.arr;
   }
   HC.fill(0xaa); // 10 = >=10
   HC[0] = 0xa0;  // 0 -> 0
-  let q0 = U32(3_200_000);
-  let q1 = U32(3_200_000);
-  let ql = 1;
-  q0[0] = 0;
-  for (let d = 0; d < 9; d++) {
-    const nd = d + 1;
-    const xorVal = 10 ^ nd;
-    let nl = 0;
-    for (let i = 0; i < ql; i++) {
-      const u = q0[i];
-      const cl = (u / T) | 0;
-      const tw = u - cl * T;
-      const oC = cl * 18;
-      const oT = tw * 18;
-      for (let m = 0; m < 18; m++) {
-        const r = cpCM[oC + m];
-        const c2 = r >>> 4;
-        const s2 = r & 15;
-        const t2 = tC[tM[oT + m] * 16 + s2];
-        const x0 = c2 * T + t2;
-        if (((HC[x0 >> 1] >> ((x0 & 1) << 2)) & 15) === 10) {
-          HC[x0 >> 1] ^= xorVal << ((x0 & 1) << 2);
-          if (nd < 9) q1[nl++] = x0;
-          const smask = cpSymMask[c2];
-          if (smask > 1) {
-            for (let s = 1; s < 16; s++) {
-              if (smask & (1 << s)) {
-                const xs = c2 * T + tC[t2 * 16 + s];
-                if (((HC[xs >> 1] >> ((xs & 1) << 2)) & 15) === 10) {
-                  HC[xs >> 1] ^= xorVal << ((xs & 1) << 2);
-                  if (nd < 9) q1[nl++] = xs;
-                }
-              }
-            }
-          }
-        }
-      }
-    }
-    const tmp = q0; q0 = q1; q1 = tmp; ql = nl;
-    if (ql === 0) break;
-  }
+
+  // Run HC 0..9 BFS in WASM reusing _bfsQ0/_bfsQ1 (~45ms vs ~210ms JS, -25.6MB JS heap!)
+  const hm = new WasmModule();
+  hm.importMemory('e', 'm', WASM_PAGES, WASM_PAGES);
+  const hHC = _HC.off, hCM = _cpCM.off, hTM = _tM.off, hTC = _tC.off, hSY = _cpSymMask.off;
+  const hQ0 = _bfsQ0.off, hQ1 = _bfsQ1.off;
+  hm.addFunc([], [], 21, (c) => {
+    // locals: 0=d, 1=nd, 2=xorVal, 3=ql, 4=nl, 5=i, 6=u, 7=cl, 8=tw, 9=oC, 10=oT, 11=m, 12=r, 13=c2, 14=t2, 15=x0, 16=smask, 17=s, 18=xs, 19=q0p, 20=q1p
+    c.i32c(hQ0).set(19);
+    c.i32c(hQ1).set(20);
+    c.get(19).i32c(0).store32(0);
+    c.i32c(1).set(3); // ql = 1
+    c.i32c(0).set(0); // d = 0..8
+    c.block();
+    c.loop();
+      c.get(0).i32c(9).geu().brIf(1);
+      c.get(0).i32c(1).add().tee(1); // nd = 1..9
+      c.i32c(10).xor().set(2); // xorVal = 10 ^ nd
+      c.i32c(0).set(4); // nl = 0
+      c.i32c(0).set(5); // i = 0
+      c.block();
+      c.loop();
+        c.get(5).get(3).geu().brIf(1);
+        c.get(19).get(5).i32c(2).shl().add().load32(0).tee(6);
+        c.i32c(T).divs().tee(7); // cl
+        c.i32c(T).mul().set(12);
+        c.get(6).get(12).sub().set(8); // tw
+        c.get(7).i32c(18).mul().set(9); // oC
+        c.get(8).i32c(18).mul().set(10); // oT
+        c.i32c(0).set(11); // m = 0..17
+        c.block();
+        c.loop();
+          c.get(11).i32c(18).geu().brIf(1);
+          c.get(9).get(11).add().i32c(2).shl().load32(hCM).tee(12); // r
+          c.i32c(4).shru().set(13); // c2
+          c.get(10).get(11).add().i32c(1).shl().load16u(hTM).i32c(4).shl().get(12).i32c(15).and().add().i32c(1).shl().load16u(hTC).set(14); // t2
+          c.get(13).i32c(T).mul().get(14).add().set(15); // x0
+          c.get(15).i32c(1).shru().load8u(hHC).get(15).i32c(1).and().i32c(2).shl().shru().i32c(15).and().i32c(10).eq().if_();
+            c.get(15).i32c(1).shru().tee(12);
+            c.get(12).load8u(hHC).get(2).get(15).i32c(1).and().i32c(2).shl().shl().xor().store8(hHC);
+            c.get(1).i32c(9).ltu().if_();
+              c.get(20).get(4).i32c(2).shl().add().get(15).store32(0);
+              c.get(4).i32c(1).add().set(4);
+            c.end();
+            c.get(13).i32c(1).shl().load16u(hSY).tee(16);
+            c.i32c(1).gtu().if_();
+              c.i32c(1).set(17);
+              c.block();
+              c.loop();
+                c.get(17).i32c(16).geu().brIf(1);
+                c.get(16).i32c(1).get(17).shl().and().if_();
+                  c.get(13).i32c(T).mul().get(14).i32c(4).shl().get(17).add().i32c(1).shl().load16u(hTC).add().set(18);
+                  c.get(18).i32c(1).shru().load8u(hHC).get(18).i32c(1).and().i32c(2).shl().shru().i32c(15).and().i32c(10).eq().if_();
+                    c.get(18).i32c(1).shru().tee(12);
+                    c.get(12).load8u(hHC).get(2).get(18).i32c(1).and().i32c(2).shl().shl().xor().store8(hHC);
+                    c.get(1).i32c(9).ltu().if_();
+                      c.get(20).get(4).i32c(2).shl().add().get(18).store32(0);
+                      c.get(4).i32c(1).add().set(4);
+                    c.end();
+                  c.end();
+                c.end();
+                c.get(17).i32c(1).add().set(17); c.br(0);
+              c.end(); c.end();
+            c.end();
+          c.end();
+          c.get(11).i32c(1).add().set(11); c.br(0);
+        c.end(); c.end();
+        c.get(5).i32c(1).add().set(5); c.br(0);
+      c.end(); c.end();
+      // swap q0p, q1p
+      c.get(19).set(6); c.get(20).set(19); c.get(6).set(20);
+      c.get(4).set(3);
+      c.get(3).eqz().brIf(1);
+      c.get(0).i32c(1).add().set(0); c.br(0);
+    c.end(); c.end();
+  }, 'buildHC');
+  const hInst = new WebAssembly.Instance(new WebAssembly.Module(hm.build()), { e: { m: wasmMem } });
+  hInst.exports.buildHC();
 }
 const tHc1 = PROFILE ? performance.now() : 0;
 
@@ -1182,7 +1222,7 @@ for (let lf = 0; lf <= 6; lf++) {
 }
 const _wPreSt = allocU8(6 * 24);
 const _wPrePath = allocU8(8);
-const P5_MAX = 131072;
+const P5_MAX = 1048576;
 const _p5Meta = allocI32(P5_MAX);
 const _p5Coord = allocI32(P5_MAX);
 const _p5Pr = allocU8(P5_MAX);
@@ -2171,26 +2211,56 @@ function getQ5(cx) {
   nPre5 += dn;
   cost += dn * 0.14; // Calibrated for WASM scanPre5 speed!
 
-  // Bucket-sort by pr descending (8..0)
-  const counts = new Int32Array(9);
+  // Bucket by (pr, vi) -> 54 buckets (9 pr * 6 vi), cap pr==8 at 24000/view, interleave vi=0..5 round-robin!
   const p5Pr = _p5Pr.arr;
   const p5Meta = _p5Meta.arr;
   const p5Coord = _p5Coord.arr;
-  for (let i = 0; i < total; i++) counts[p5Pr[i]]++;
-  const offsets = new Int32Array(9);
-  let pos = 0;
-  for (let p = 8; p >= 0; p--) { offsets[p] = pos; pos += counts[p]; }
-  const meta = new Int32Array(total);
-  const coord = new Int32Array(total);
-  const prArr = U8(total);
+  const bCnt = new Int32Array(54);
+  const CAP8_PER_VIEW = 24000;
   for (let i = 0; i < total; i++) {
     const p = p5Pr[i];
-    const dst = offsets[p]++;
-    meta[dst] = p5Meta[i];
-    coord[dst] = p5Coord[i];
-    prArr[dst] = p;
+    const vi = p5Meta[i] & 7;
+    const b = p * 6 + vi;
+    if (p < 8 || bCnt[b] < CAP8_PER_VIEW) bCnt[b]++;
   }
-  const q5 = { meta, coord, prArr, len: total };
+  const bOff = new Int32Array(54);
+  const bCur = new Int32Array(54);
+  let keepTotal = 0;
+  for (let b = 0; b < 54; b++) { bOff[b] = keepTotal; bCur[b] = keepTotal; keepTotal += bCnt[b]; }
+  const tmpIdx = new Int32Array(keepTotal);
+  const seen = new Int32Array(54);
+  for (let i = 0; i < total; i++) {
+    const p = p5Pr[i];
+    const vi = p5Meta[i] & 7;
+    const b = p * 6 + vi;
+    if (seen[b] < bCnt[b]) {
+      tmpIdx[bCur[b]++] = i;
+      seen[b]++;
+    }
+  }
+  const meta = new Int32Array(keepTotal);
+  const coord = new Int32Array(keepTotal);
+  const prArr = U8(keepTotal);
+  let dst = 0;
+  for (let p = 8; p >= 0; p--) {
+    const pos = [bOff[p*6], bOff[p*6+1], bOff[p*6+2], bOff[p*6+3], bOff[p*6+4], bOff[p*6+5]];
+    const end = [pos[0]+bCnt[p*6], pos[1]+bCnt[p*6+1], pos[2]+bCnt[p*6+2], pos[3]+bCnt[p*6+3], pos[4]+bCnt[p*6+4], pos[5]+bCnt[p*6+5]];
+    let active = true;
+    while (active) {
+      active = false;
+      for (let vi = 0; vi < 6; vi++) {
+        if (pos[vi] < end[vi]) {
+          const src = tmpIdx[pos[vi]++];
+          meta[dst] = p5Meta[src];
+          coord[dst] = p5Coord[src];
+          prArr[dst] = p;
+          dst++;
+          active = true;
+        }
+      }
+    }
+  }
+  const q5 = { meta, coord, prArr, len: keepTotal };
   cx.q5Cache = q5;
   return q5;
 }
@@ -2693,7 +2763,7 @@ for (const [minL, pl, d1Max, d2Cap, sL, frac, maxHc] of SLICES) {
   targets.sort((a, b) => (b.bestLen - a.bestLen) || (a.hc0 - b.hc0) || (a.minP - b.minP));
   const rem = TOTAL_BUDGET - cost;
   const perCube = Math.min(Math.floor(rem / targets.length), Math.floor(TOTAL_BUDGET * frac));
-  if (pl + d1Max >= 14) { for (const c of cubes) c.qCache[4] = null; }
+  if (pl + d1Max >= 14) { for (const c of cubes) { c.qCache[4] = null; c.q5Cache = null; } }
   for (const cx of targets) {
     if (cost >= TOTAL_BUDGET) break;
     if (pl === 5) runPl5(cx, d1Max, d2Cap, sL, perCube);
