@@ -2204,12 +2204,122 @@ function runPl6(cx, d2Cap, sL, budget) {
   }
 }
 
+function getQ4Flat(cx) {
+  let q = cx.qCache[4];
+  if (q) return q;
+  const pcs = PRE_C[4];
+  const nMax = pcs.length * 6;
+  // Bucket by pr (0..9) in 2 passes or direct append into 10 compact Int32Arrays? Direct append into flat arrays + bucket order!
+  const meta = new Int32Array(nMax);
+  const coord = new Int32Array(nMax);
+  const prArr = new Uint8Array(nMax);
+  const coArr = new Uint16Array(nMax);
+  const counts = new Int32Array(10);
+  let n = 0;
+  for (let pi = 0; pi < pcs.length; pi++) {
+    const pc = pcs[pi];
+    for (let vi = 0; vi < 6; vi++) {
+      const v = cx.views[vi];
+      const cc = ml(pc, v.cc, tmpB);
+      const r0 = R2[gS(cc) * E + gF(cc)] - 16;
+      const cl = r0 >>> 4;
+      const sy = r0 & 15;
+      const co = gT(cc);
+      const tw = tC[co * 16 + sy];
+      const pr = gp(cl * T + tw);
+      if (pr <= 9) {
+        meta[n] = (vi << 20) | pi;
+        coord[n] = cl | (tw << 16) | (sy << 28);
+        prArr[n] = pr;
+        coArr[n] = co;
+        counts[pr]++;
+        n++;
+      }
+    }
+  }
+  // Counting-sort by pr DESC (9 down to 0) into compact flat arrays of exact length n!
+  const offsets = new Int32Array(10);
+  let off = 0;
+  for (let p = 9; p >= 0; p--) { offsets[p] = off; off += counts[p]; }
+  const sMeta = new Int32Array(n);
+  const sCoord = new Int32Array(n);
+  const sPr = new Uint8Array(n);
+  const sCo = new Uint16Array(n);
+  for (let i = 0; i < n; i++) {
+    const p = prArr[i];
+    const dst = offsets[p]++;
+    sMeta[dst] = meta[i];
+    sCoord[dst] = coord[i];
+    sPr[dst] = p;
+    sCo[dst] = coArr[i];
+  }
+  q = { n, meta: sMeta, coord: sCoord, pr: sPr, co: sCo };
+  cx.qCache[4] = q;
+  return q;
+}
+
+function runPl4(cx, targetD1, d2Cap, sL, budget) {
+  if (cx.bestLen <= sL || budget <= 0) return;
+  const cur = cx.cursor[4];
+  if (cur[0] > targetD1) return;
+  curCube = cx;
+  curPl = 4;
+  stopLen = sL;
+  maxD2Allowed = d2Cap;
+  curLim = cost + budget;
+  const q = getQ4Flat(cx);
+  const { n, meta, coord, pr: prA, co: coA } = q;
+
+  for (let d1 = cur[0]; d1 <= targetD1 && cx.bestLen > sL && cx.bestLen > d1 + 4 && cost < curLim; d1++) {
+    curD1 = d1;
+    const startI = d1 === cur[0] ? cur[1] : 0;
+    let completed = true;
+    for (let i = startI; i < n; i++) {
+      if (prA[i] > d1) continue;
+      if (cx.bestLen <= sL || cx.bestLen <= d1 + 4 || cost >= curLim) {
+        cur[0] = d1;
+        cur[1] = i;
+        completed = false;
+        break;
+      }
+      const m = meta[i];
+      const vi = m >>> 20;
+      const pi = m & 0xfffff;
+      const cd = coord[i];
+      const cl = cd & 0xffff;
+      const tw = (cd >>> 16) & 0xfff;
+      const sy = cd >>> 28;
+      const v = cx.views[vi];
+      curAx = v.ax;
+      curInv = v.isInv;
+      curPreMv = PRE_MV[4][pi];
+      const cc4 = ml(PRE_C[4][pi], v.cc, edgeStack[0]);
+      cpStack[0] = perm8ToIdx(cc4, 0);
+      ussStack[0] = gUSS(cc4);
+      coStack[0] = coA[i];
+      validCP = 0;
+      validEdge = 0;
+      dfsP1(cl, tw, sy, d1, 6);
+      if (cost >= curLim) {
+        cur[0] = d1;
+        cur[1] = i + 1;
+        completed = false;
+        break;
+      }
+    }
+    if (completed) {
+      cur[0] = d1 + 1;
+      cur[1] = 0;
+    }
+  }
+}
+
 function getQ(cx, pl) {
   let q = cx.qCache[pl];
   if (q) return q;
   q = [];
   const pcs = PRE_C[pl];
-  const maxKeepPr = pl === 4 ? 8 : 9;
+  const maxKeepPr = 9;
   for (let pi = 0; pi < pcs.length; pi++) {
     const pc = pcs[pi];
     for (let vi = 0; vi < 6; vi++) {
@@ -2221,7 +2331,7 @@ function getQ(cx, pl) {
       const co = gT(cc);
       const tw = tC[co * 16 + sy];
       const pr = gp(cl * T + tw);
-      if (pr <= maxKeepPr) q.push([vi, pi, cl, tw, sy, pr, perm8ToIdx(cc, 0), gUSS(cc), co]);
+      if (pr <= maxKeepPr) q.push(pl === 4 ? [vi, pi, cl, tw, sy, pr, -1, -1, co] : [vi, pi, cl, tw, sy, pr, perm8ToIdx(cc, 0), gUSS(cc), co]);
     }
   }
   q.sort((a, b) => b[5] - a[5]);
@@ -2339,11 +2449,16 @@ function runSlice(cx, pl, targetD1, d2Cap, sL, budget) {
       curAx = v.ax;
       curInv = v.isInv;
       curPreMv = PRE_MV[pl][x[1]];
+      if (pl) mlEdges(PRE_C[pl][x[1]], v.cc, edgeStack[0]);
+      else edgeStack[0].set(v.cc);
+      if (x[6] < 0) {
+        const cc4 = ml(PRE_C[4][x[1]], v.cc, tmpB);
+        x[6] = perm8ToIdx(cc4, 0);
+        x[7] = gUSS(cc4);
+      }
       cpStack[0] = x[6];
       ussStack[0] = x[7];
       coStack[0] = x[8];
-      if (pl) mlEdges(PRE_C[pl][x[1]], v.cc, edgeStack[0]);
-      else edgeStack[0].set(v.cc);
       validCP = 0;
       validEdge = 0;
       dfsP1(x[2], x[3], x[4], d1, 6);
@@ -2362,7 +2477,7 @@ function runSlice(cx, pl, targetD1, d2Cap, sL, budget) {
 }
 
 // === Multi-Stage Schedule ===
-const TOTAL_BUDGET = Number(env.MAKEFUN_CAP || 58_000_000);
+const TOTAL_BUDGET = Number(env.MAKEFUN_CAP || 55_000_000);
 
 for (const [pl, maxD1, d2Cap, frac] of [
   [0, 10, 12, 0.02],
@@ -2399,6 +2514,7 @@ const SLICES = [
   [17, 2, 10, 10, 16, 0.02, 15],
   [17, 3, 9,  10, 16, 0.02, 15],
   [17, 4, 8,  10, 16, 0.02, 15],
+  [17, 5, 7,  10, 16, 0.015, 15],
   // 2) Crush ALL >= 19 completely (K=13 then K=14!)
   [19, 0, 13, 9,  18, 0.05, 15],
   [19, 1, 12, 9,  18, 0.04, 15],
@@ -2406,7 +2522,7 @@ const SLICES = [
   [19, 3, 10, 9,  18, 0.04, 15],
   [19, 4, 9,  9,  18, 0.03, 15],
   [19, 5, 8,  9,  18, 0.04, 15],
-  [19, 0, 14, 8,  18, 0.35, 15],
+  [19, 0, 14, 8,  18, 0.38, 15],
   [19, 1, 13, 8,  18, 0.20, 15],
   // 3) FAST pl=6 (max 2 views = ~2.2M) ONLY on hc0 <= 8 stubborn 18-move cubes!
   [18, 6, 7,  8,  17, 0.044, 8],
@@ -2423,6 +2539,7 @@ const SLICES = [
   [17, 2, 11, 9,  16, 0.028, 15],
   [17, 3, 10, 9,  16, 0.024, 15],
   [17, 4, 9,  9,  16, 0.018, 15],
+  [17, 5, 8,  9,  16, 0.018, 15],
   // 5.5) Finish remaining pl=6 views (vi=2..5) on stubborn hc0 <= 8 18-move cubes!
   [18, 6, 7,  8,  17, 0.088, 8],
   // 6) PRECISION K=14 Round-Robin on hc0 <= 8 18-move cubes FIRST!
@@ -2452,9 +2569,11 @@ for (const [minL, pl, d1Max, d2Cap, sL, frac, maxHc] of SLICES) {
   targets.sort((a, b) => (b.bestLen - a.bestLen) || (a.hc0 - b.hc0) || (a.minP - b.minP));
   const rem = TOTAL_BUDGET - cost;
   const perCube = Math.min(Math.floor(rem / targets.length), Math.floor(TOTAL_BUDGET * frac));
+  if (pl + d1Max >= 14) { for (const c of cubes) c.qCache[4] = null; }
   for (const cx of targets) {
     if (cost >= TOTAL_BUDGET) break;
     if (pl === 5) runPl5(cx, d1Max, d2Cap, sL, perCube);
+    else if (pl === 4) runPl4(cx, d1Max, d2Cap, sL, perCube);
     else if (pl === 6) runPl6(cx, d2Cap, sL, perCube);
     else if (pl === 0 && d1Max >= 12) runPl0Deep(cx, d1Max, d2Cap, sL, perCube);
     else runSlice(cx, pl, d1Max, d2Cap, sL, perCube);
