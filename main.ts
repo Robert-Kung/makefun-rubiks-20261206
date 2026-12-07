@@ -903,15 +903,15 @@ const _HC = allocU8((2768 * T + 1) >> 1); const HC = _HC.arr;
     const b18 = rep * 18;
     for (let m = 0; m < 18; m++) cpCM[base + m] = cpR[cpMove18[b18 + m]];
   }
-  HC.fill(0x99); // 9 = >=9
-  HC[0] = 0x90;  // 0 -> 0
-  let q0 = U32(1_600_000);
-  let q1 = U32(1_600_000);
+  HC.fill(0xaa); // 10 = >=10
+  HC[0] = 0xa0;  // 0 -> 0
+  let q0 = U32(3_200_000);
+  let q1 = U32(3_200_000);
   let ql = 1;
   q0[0] = 0;
-  for (let d = 0; d < 8; d++) {
+  for (let d = 0; d < 9; d++) {
     const nd = d + 1;
-    const xorVal = 9 ^ nd;
+    const xorVal = 10 ^ nd;
     let nl = 0;
     for (let i = 0; i < ql; i++) {
       const u = q0[i];
@@ -925,17 +925,17 @@ const _HC = allocU8((2768 * T + 1) >> 1); const HC = _HC.arr;
         const s2 = r & 15;
         const t2 = tC[tM[oT + m] * 16 + s2];
         const x0 = c2 * T + t2;
-        if (((HC[x0 >> 1] >> ((x0 & 1) << 2)) & 15) === 9) {
+        if (((HC[x0 >> 1] >> ((x0 & 1) << 2)) & 15) === 10) {
           HC[x0 >> 1] ^= xorVal << ((x0 & 1) << 2);
-          if (nd < 8) q1[nl++] = x0;
+          if (nd < 9) q1[nl++] = x0;
           const smask = cpSymMask[c2];
           if (smask > 1) {
             for (let s = 1; s < 16; s++) {
               if (smask & (1 << s)) {
                 const xs = c2 * T + tC[t2 * 16 + s];
-                if (((HC[xs >> 1] >> ((xs & 1) << 2)) & 15) === 9) {
+                if (((HC[xs >> 1] >> ((xs & 1) << 2)) & 15) === 10) {
                   HC[xs >> 1] ^= xorVal << ((xs & 1) << 2);
-                  if (nd < 8) q1[nl++] = xs;
+                  if (nd < 9) q1[nl++] = xs;
                 }
               }
             }
@@ -1012,15 +1012,31 @@ const cubes = [];
       views.push({ ax, isInv: 1, cc: w });
       c = ml(U2, ml(c, UR));
     }
+    let minP = 99;
+    for (let vi = 0; vi < 6; vi++) {
+      const cc = views[vi].cc;
+      const r0 = R2[gS(cc) * E + gF(cc)] - 16;
+      const cl = r0 >>> 4, sy = r0 & 15, tw = tC[gT(cc) * 16 + sy];
+      const pr = gp(cl * T + tw);
+      if (pr < minP) minP = pr;
+    }
+    const rHc = cpR[perm8ToIdx(views[0].cc, 0)];
+    const hx0 = (rHc >>> 4) * T + tC[gT(views[0].cc) * 16 + (rHc & 15)];
+    const hc0 = (HC[hx0 >> 1] >> ((hx0 & 1) << 2)) & 15;
     cubes.push({
       id,
       views,
+      hc0,
+      minP,
+      cursor6: 0,
       bestLen: 99,
       bestMoves: null,
       qCache: new Array(MAX_PL + 1),
       cursor: Array.from({ length: MAX_PL + 1 }, () => [0, 0]),
       q5Cache: null,
       cursor5: [0, 0],
+      q0Exp: null,
+      cursor0Exp: [12, 0],
     });
   }
 }
@@ -1170,6 +1186,12 @@ const P5_MAX = 131072;
 const _p5Meta = allocI32(P5_MAX);
 const _p5Coord = allocI32(P5_MAX);
 const _p5Pr = allocU8(P5_MAX);
+const _wPreSt6 = allocU8(7 * 24);
+const _wPrePath6 = allocU8(8);
+const P6_MAX = 65536;
+const _p6Moves = allocI32(P6_MAX);
+const _p6Coord = allocI32(P6_MAX);
+const _p6Pr = allocU8(P6_MAX);
 const _mEdge = allocU8(18 * 16);
 for (let m = 0; m < 18; m++) {
   for (let i = 0; i < 12; i++) _mEdge.arr[m * 16 + i] = M[m][8 + i] & 15;
@@ -1203,6 +1225,8 @@ const G_NLEAF = wm.addGlobal(0);
 const G_NLEAFP = wm.addGlobal(0);
 const G_NP2 = wm.addGlobal(0);
 const G_P5CNT = wm.addGlobal(0);
+const G_P6CNT = wm.addGlobal(0);
+const G_NPRE6 = wm.addGlobal(0);
 const G_NPRE5 = wm.addGlobal(0);
 
 const OFF_P = _P.off;
@@ -1450,7 +1474,7 @@ wm.addFunc([I32, I32, I32, I32, I32], [], 18, (c) => {
   // hCorner (3MB Sym16 corner CP*CO lower bound): remMax = bestLen - 1 - curPl - dp
   // Only active when remMax <= 9 (bottom of search tree where 99% of nodes live!)
   c.gget(G_BEST).i32c(1).sub().gget(G_PL).sub().get(5).sub().tee(16); // local 16 = remMax
-  c.i32c(8).les().if_();
+  c.i32c(9).les().if_();
     // Advance cpStack & coStack from validCP to dp (ussStack stays lazy for checkLeaf!)
     c.gget(G_VCP).set(10); // i = validCP
     c.get(10).i32c(1).shl().load16u(OFF_CPST).set(13);  // cp
@@ -1662,6 +1686,11 @@ const OFF_PREPATH = _wPrePath.off;
 const OFF_P5META = _p5Meta.off;
 const OFF_P5COORD = _p5Coord.off;
 const OFF_P5PR = _p5Pr.off;
+const OFF_PREST6 = _wPreSt6.off;
+const OFF_PREPATH6 = _wPrePath6.off;
+const OFF_P6MOVES = _p6Moves.off;
+const OFF_P6COORD = _p6Coord.off;
+const OFF_P6PR = _p6Pr.off;
 
 const FN_SCANPRE5 = 7;
 
@@ -1796,6 +1825,118 @@ wm.addFunc([I32], [I32], 0, (c) => {
 wm.addFunc([], [], 0, (c) => { c.i32c(0).gset(G_P5CNT); }, 'resetP5');
 // 10: getNPre5() -> i32
 wm.addFunc([], [I32], 0, (c) => { c.gget(G_NPRE5); }, 'getNPre5');
+wm.addFunc([I32, I32, I32, I32, I32, I32, I32, I32, I32, I32], [I32], 0, (c) => {
+  c.get(3).gset(G_D1);
+  c.i32c(0).gset(G_PL);
+  c.get(5).gset(G_BEST);
+  c.get(6).gset(G_STOP);
+  c.get(7).gset(G_MAXD2);
+  c.get(8).gset(G_LIM);
+  c.get(9).gset(G_COST);
+  c.i32c(1).gset(G_VCP);
+  c.i32c(1).gset(G_VEDGE);
+  c.i32c(1).gset(G_VUSS);
+  c.get(0).get(1).get(2).get(3).i32c(1).sub().get(4).call(FN_DFSP1);
+  c.gget(G_COST);
+}, 'runDfsP1From1');
+const FN_SCANPRE6 = 12;
+
+// 11: scanPre6Wasm(depth=0, lf=1) -> void (per-view, keeps pr <= 7!)
+wm.addFunc([I32, I32], [], 19, (c) => {
+  // locals: 2=aOff, 3=len, 4=mi, 5=m, 6=mcOff, 7=sMask, 8=fMask, 9=i, 10=x, 11=e, 12=r0, 13=cl, 14=sy, 15=twRaw, 16=idx, 17=pr, 18=basePack, 19=dstOff, 20=tmp
+  c.get(0).i32c(5).eq().if_();
+    c.i32c(OFF_PREST6 + 5 * 24).set(2);
+    c.get(1).load8u(OFF_NG1LEN).set(3);
+    c.i32c(0).load8u(OFF_PREPATH6)
+      .i32c(1).load8u(OFF_PREPATH6).i32c(5).shl().or()
+      .i32c(2).load8u(OFF_PREPATH6).i32c(10).shl().or()
+      .i32c(3).load8u(OFF_PREPATH6).i32c(15).shl().or()
+      .i32c(4).load8u(OFF_PREPATH6).i32c(20).shl().or()
+      .set(18);
+    c.i32c(0).set(4);
+    c.block(); c.loop();
+      c.get(4).get(3).geu().brIf(1);
+      c.gget(G_NPRE6).i32c(1).add().gset(G_NPRE6);
+      c.get(1).i32c(10).mul().get(4).add().load8u(OFF_NG1M).set(5);
+      c.get(5).i32c(24).mul().i32c(OFF_M20).add().set(6);
+      c.i32c(0).set(7); c.i32c(0).set(8); c.i32c(8).set(9);
+      c.block(); c.loop();
+        c.get(9).i32c(19).geu().brIf(1);
+        c.get(2).get(9).add().load8u(0).set(10);
+        c.get(6).get(10).i32c(15).and().i32c(8).add().add().load8u(0).get(10).i32c(16).and().xor().set(11);
+        c.get(7).i32c(1).shl().get(11).i32c(15).and().i32c(7).gtu().or().set(7);
+        c.get(8).i32c(1).shl().get(11).i32c(4).shru().or().set(8);
+        c.get(9).i32c(1).add().set(9); c.br(0);
+      c.end(); c.end();
+      c.get(2).i32c(19).add().load8u(0).i32c(15).and().i32c(8).add().get(6).add().load8u(0).i32c(15).and().i32c(7).gtu();
+      c.get(7).i32c(1).shl().or().set(7);
+      c.get(7).i32c(2).shl().load32(OFF_SM).i32c(E).mul().get(8).add().i32c(2).shl().load32(OFF_R2).i32c(16).sub().tee(12);
+      c.i32c(4).shru().set(13);
+      c.get(13).load8u(OFF_CLMIN).i32c(7).gtu().if_();
+        c.get(4).i32c(1).add().set(4); c.br(1);
+      c.end();
+      c.get(12).i32c(15).and().set(14);
+      c.i32c(0).set(15); c.i32c(0).set(9);
+      c.block(); c.loop();
+        c.get(9).i32c(7).geu().brIf(1);
+        c.get(2).get(9).add().load8u(0).set(10);
+        c.get(6).get(10).i32c(7).and().add().load8u(0).get(10).i32c(24).and().add().i32c(3).shru().tee(11);
+        c.i32c(3).geu().if_(); c.get(11).i32c(3).sub().set(11); c.end();
+        c.get(15).i32c(3).mul().get(11).add().set(15);
+        c.get(9).i32c(1).add().set(9); c.br(0);
+      c.end(); c.end();
+      c.get(15).i32c(4).shl().get(14).add().i32c(1).shl().load16u(OFF_TC).set(15);
+      c.get(13).i32c(T).mul().get(15).add().set(16);
+      c.get(16).i32c(3).shru().load8u(OFF_B8).i32c(1).get(16).i32c(7).and().shl().and().if_();
+        c.get(16).i32c(1).shru().load8u(OFF_P).get(16).i32c(1).and().i32c(2).shl().shru().i32c(15).and().tee(17);
+        c.i32c(7).les().if_();
+          c.gget(G_P6CNT).tee(9);
+          c.i32c(P6_MAX).ltu().if_();
+            c.get(9).i32c(2).shl().get(18).get(5).i32c(25).shl().or().store32(OFF_P6MOVES);
+            c.get(9).i32c(2).shl().get(13).get(15).i32c(16).shl().or().get(14).i32c(28).shl().or().store32(OFF_P6COORD);
+            c.get(9).get(17).store8(OFF_P6PR);
+            c.get(9).i32c(1).add().gset(G_P6CNT);
+          c.end();
+        c.end();
+      c.end();
+      c.get(4).i32c(1).add().set(4); c.br(0);
+    c.end(); c.end();
+    c.ret();
+  c.end();
+
+  c.get(1).load8u(OFF_NM1LEN).set(3);
+  c.get(0).i32c(24).mul().i32c(OFF_PREST6).add().set(2);
+  c.get(2).i32c(24).add().set(19);
+  c.i32c(0).set(4);
+  c.block(); c.loop();
+    c.get(4).get(3).geu().brIf(1);
+    c.get(1).i32c(18).mul().get(4).add().load8u(OFF_NM1M).set(5);
+    c.get(5).i32c(24).mul().i32c(OFF_M20).add().set(6);
+    c.i32c(0).set(9);
+    c.block(); c.loop();
+      c.get(9).i32c(8).geu().brIf(1);
+      c.get(2).get(9).add().load8u(0).set(10);
+      c.get(6).get(10).i32c(7).and().add().load8u(0).set(11);
+      c.get(11).get(10).i32c(24).and().add().i32c(3).shru().tee(12);
+      c.i32c(3).geu().if_(); c.get(12).i32c(3).sub().set(12); c.end();
+      c.get(19).get(9).add().get(11).i32c(7).and().get(12).i32c(3).shl().add().store8(0);
+      c.get(9).i32c(1).add().set(9); c.br(0);
+    c.end(); c.end();
+    c.i32c(8).set(9);
+    c.block(); c.loop();
+      c.get(9).i32c(20).geu().brIf(1);
+      c.get(2).get(9).add().load8u(0).set(10);
+      c.get(19).get(9).add().get(6).get(10).i32c(15).and().i32c(8).add().add().load8u(0).get(10).i32c(16).and().xor().store8(0);
+      c.get(9).i32c(1).add().set(9); c.br(0);
+    c.end(); c.end();
+    c.get(0).get(5).store8(OFF_PREPATH6);
+    c.get(0).i32c(1).add().get(1).i32c(18).mul().get(4).add().load8u(OFF_NM1G).call(FN_SCANPRE6);
+    c.get(4).i32c(1).add().set(4); c.br(0);
+  c.end(); c.end();
+});
+
+wm.addFunc([], [I32], 0, (c) => { c.i32c(0).gset(G_P6CNT); c.i32c(0).i32c(6).call(FN_SCANPRE6); c.gget(G_P6CNT); }, 'runScanPre6');
+wm.addFunc([], [I32], 0, (c) => { c.gget(G_NPRE6); }, 'getNPre6');
 const wasmBytes = wm.build();
 const wasmInst = new WebAssembly.Instance(new WebAssembly.Module(wasmBytes), {
   e: {
@@ -2012,6 +2153,57 @@ function runPl5(cx, targetD1, d2Cap, sL, budget) {
   }
 }
 
+const preMv6 = new Array(6);
+function runPl6(cx, d2Cap, sL, budget) {
+  if (cx.bestLen <= sL || budget <= 0 || cx.cursor6 >= 6) return;
+  curCube = cx;
+  curPl = 6;
+  curPreMv = preMv6;
+  stopLen = sL;
+  maxD2Allowed = d2Cap;
+  const sliceLim = cost + budget;
+  const pre6_0 = new Uint8Array(memBuf, OFF_PREST6, 20);
+  const p6M = _p6Moves.arr, p6C = _p6Coord.arr, p6P = _p6Pr.arr;
+
+  while (cx.cursor6 < 6 && cx.bestLen > sL && cost < sliceLim) {
+    const vi = cx.cursor6;
+    const v = cx.views[vi];
+    const nBefore = wasmEx.getNPre6();
+    pre6_0.set(v.cc);
+    const total6 = wasmEx.runScanPre6();
+    const dn = wasmEx.getNPre6() - nBefore;
+    cost += dn * 0.30; // Calibrated: ~3.42M checks (~170ms) ≈ 0.85M cost!
+    curAx = v.ax;
+    curInv = v.isInv;
+    // Search all pr <= 7 items at d1 = max(6, pr) .. 7 (only ~10ms per view!)
+    const viewLim = Math.max(sliceLim, cost + 600_000);
+    curLim = viewLim;
+    for (let i = 0; i < total6 && cx.bestLen > sL && cost < viewLim; i++) {
+      const pr = p6P[i];
+      const pk = p6M[i];
+      const m0 = pk & 31, m1 = (pk>>>5)&31, m2 = (pk>>>10)&31, m3 = (pk>>>15)&31, m4 = (pk>>>20)&31, m5 = (pk>>>25)&31;
+      const cd = p6C[i];
+      const cl = cd & 0xffff, tw = (cd>>>16)&0xfff, sy = cd>>>28;
+      mlLeft(M[m0], v.cc, tmp5A);
+      mlLeft(M[m1], tmp5A, tmp5B);
+      mlLeft(M[m2], tmp5B, tmp5A);
+      mlLeft(M[m3], tmp5A, tmp5B);
+      mlLeft(M[m4], tmp5B, tmp5A);
+      mlLeft(M[m5], tmp5A, edgeStack[0]);
+      cpStack[0] = perm8ToIdx(edgeStack[0], 0);
+      ussStack[0] = gUSS(edgeStack[0]);
+      coStack[0] = gT(edgeStack[0]);
+      preMv6[0]=m5; preMv6[1]=m4; preMv6[2]=m3; preMv6[3]=m2; preMv6[4]=m1; preMv6[5]=m0;
+      for (let d1 = pr; d1 <= 7 && cx.bestLen > sL && cx.bestLen > d1 + 6 && cost < curLim; d1++) {
+        curD1 = d1;
+        validCP = 0; validEdge = 0;
+        dfsP1(cl, tw, sy, d1, 6);
+      }
+    }
+    cx.cursor6 = vi + 1;
+  }
+}
+
 function getQ(cx, pl) {
   let q = cx.qCache[pl];
   if (q) return q;
@@ -2035,6 +2227,88 @@ function getQ(cx, pl) {
   q.sort((a, b) => b[5] - a[5]);
   cx.qCache[pl] = q;
   return q;
+}
+
+function getQ0Exp(cx) {
+  if (cx.q0Exp) return cx.q0Exp;
+  const q = [];
+  for (let vi = 0; vi < 6; vi++) {
+    const v = cx.views[vi];
+    for (let m = 0; m < 18; m++) {
+      const cc = ml(v.cc, M[m], tmpB);
+      const r0 = R2[gS(cc) * E + gF(cc)] - 16;
+      const cl = r0 >>> 4;
+      const sy = r0 & 15;
+      const co = gT(cc);
+      const tw = tC[co * 16 + sy];
+      const pr = gp(cl * T + tw);
+      q.push([vi, m, cl, tw, sy, pr, perm8ToIdx(cc, 0), gUSS(cc), co]);
+    }
+  }
+  // Sort by pr ascending so cheapest/closest branches are searched first? No, test exact pr<=d1-1 naturally
+  q.sort((a, b) => a[5] - b[5]);
+  cx.q0Exp = q;
+  return q;
+}
+
+// Fine-grained resumable pl=0 search for d1 >= 12 (108 depth-1 units, ~0.18M each — ZERO skipped views!)
+function runPl0Deep(cx, targetD1, d2Cap, sL, budget) {
+  if (cx.bestLen <= sL || budget <= 0) return;
+  const cur = cx.cursor0Exp;
+  if (cur[0] > targetD1) return;
+  curCube = cx;
+  curPl = 0;
+  stopLen = sL;
+  maxD2Allowed = d2Cap;
+  curLim = cost + budget;
+  const q = getQ0Exp(cx);
+
+  for (let d1 = cur[0]; d1 <= targetD1 && cx.bestLen > sL && cx.bestLen > d1 && cost < curLim; d1++) {
+    const subD1 = d1 - 1;
+    curD1 = d1;
+    const startI = d1 === cur[0] ? cur[1] : 0;
+    let completed = true;
+    for (let i = startI; i < q.length; i++) {
+      const x = q[i];
+      if (x[5] > subD1) continue;
+      if (cx.bestLen <= sL || cx.bestLen <= d1 || cost >= curLim) {
+        cur[0] = d1;
+        cur[1] = i;
+        completed = false;
+        break;
+      }
+      const v = cx.views[x[0]];
+      const m0 = x[1];
+      curAx = v.ax;
+      curInv = v.isInv;
+      curPreMv = PRE_MV[0][0];
+      p1Path[0] = m0;
+      cpStack[0] = perm8ToIdx(v.cc, 0);
+      ussStack[0] = gUSS(v.cc);
+      coStack[0] = gT(v.cc);
+      cpStack[1] = x[6];
+      ussStack[1] = x[7];
+      coStack[1] = x[8];
+      edgeStack[0].set(v.cc);
+      mlEdges(v.cc, M[m0], edgeStack[1]);
+      // Run WASM dfsP1 starting at depth 1 (rm = d1 - 1, lf = (m0/3)|0)!
+      const lim10 = Math.min(2_100_000_000, Math.floor(curLim * 10));
+      const cost10 = Math.floor(cost * 10);
+      const newCost10 = wasmEx.runDfsP1From1(x[2], x[3], x[4], d1, (m0 / 3) | 0, curCube.bestLen, stopLen, maxD2Allowed, lim10, cost10);
+      cost = newCost10 / 10;
+      if (cost >= curLim) {
+        // Fine-grained unit (~0.18M): only mark i+1 if completed, otherwise retry i next slice only if budget was tiny
+        cur[0] = d1;
+        cur[1] = i + 1;
+        completed = false;
+        break;
+      }
+    }
+    if (completed) {
+      cur[0] = d1 + 1;
+      cur[1] = 0;
+    }
+  }
 }
 
 function runSlice(cx, pl, targetD1, d2Cap, sL, budget) {
@@ -2108,71 +2382,81 @@ for (const [pl, maxD1, d2Cap, frac] of [
 
 const SLICES = [
   // 1) Fast K=12 on >= 19, 18, 17
-  [19, 0, 12, 10, 17, 0.02],
-  [19, 1, 11, 10, 17, 0.02],
-  [19, 2, 10, 10, 17, 0.02],
-  [19, 3, 9,  10, 17, 0.02],
-  [19, 4, 8,  10, 17, 0.02],
-  [19, 5, 7,  10, 17, 0.03],
-  [18, 0, 12, 10, 16, 0.02],
-  [18, 1, 11, 10, 16, 0.02],
-  [18, 2, 10, 10, 16, 0.02],
-  [18, 3, 9,  10, 16, 0.02],
-  [18, 4, 8,  10, 16, 0.02],
-  [18, 5, 7,  10, 16, 0.03],
-  [17, 0, 12, 10, 15, 0.02],
-  [17, 1, 11, 10, 15, 0.02],
-  [17, 2, 10, 10, 15, 0.02],
-  [17, 3, 9,  10, 15, 0.02],
-  [17, 4, 8,  10, 15, 0.02],
-  // 2) K=13 on >= 19
-  [19, 0, 13, 9,  18, 0.045],
-  [19, 1, 12, 9,  18, 0.040],
-  [19, 2, 11, 9,  18, 0.040],
-  [19, 3, 10, 9,  18, 0.040],
-  [19, 4, 9,  9,  18, 0.030],
-  [19, 5, 8,  9,  18, 0.040],
-  // Immediately crush any remaining stubborn 19-move cube with K=14!
-  [19, 0, 14, 8,  18, 0.38],
-  [19, 1, 13, 8,  18, 0.20],
-  // 3) K=13 on 18 -> 17 (full coverage)
-  [18, 0, 13, 9,  17, 0.035],
-  [18, 1, 12, 9,  17, 0.035],
-  [18, 2, 11, 9,  17, 0.035],
-  [18, 3, 10, 9,  17, 0.030],
-  [18, 4, 9,  9,  17, 0.025],
-  [18, 5, 8,  9,  17, 0.030],
-  // 4) K=13 on 17 -> 16
-  [17, 0, 13, 9,  16, 0.030],
-  [17, 1, 12, 9,  16, 0.030],
-  [17, 2, 11, 9,  16, 0.030],
-  [17, 3, 10, 9,  16, 0.025],
-  [17, 4, 9,  9,  16, 0.020],
-  // 5) K=14 NUCLEAR FINISH: give pl=0 d1=14 enough budget (0.35 = 19.6M) to FINISH completely!
-  [18, 0, 14, 8,  17, 0.40],
-  [18, 1, 13, 8,  17, 0.22],
-  [18, 2, 12, 8,  17, 0.20],
-  [18, 3, 11, 8,  17, 0.18],
-  [17, 0, 14, 8,  16, 0.25],
-  [17, 1, 13, 8,  16, 0.20],
-  [17, 2, 12, 8,  16, 0.18],
-  [17, 3, 11, 8,  16, 0.15],
-  // 6) Tiny cheap floor on 16 -> 15 (K=12 only so easy sets finish fast!)
-  [16, 0, 12, 8,  15, 0.02],
-  [16, 1, 11, 8,  15, 0.02],
-  [16, 2, 10, 8,  15, 0.02],
+  [19, 0, 12, 10, 17, 0.02, 15],
+  [19, 1, 11, 10, 17, 0.02, 15],
+  [19, 2, 10, 10, 17, 0.02, 15],
+  [19, 3, 9,  10, 17, 0.02, 15],
+  [19, 4, 8,  10, 17, 0.02, 15],
+  [19, 5, 7,  10, 17, 0.03, 15],
+  [18, 0, 12, 10, 17, 0.02, 15],
+  [18, 1, 11, 10, 17, 0.02, 15],
+  [18, 2, 10, 10, 17, 0.02, 15],
+  [18, 3, 9,  10, 17, 0.02, 15],
+  [18, 4, 8,  10, 17, 0.02, 15],
+  [18, 5, 7,  10, 17, 0.03, 15],
+  [17, 0, 12, 10, 16, 0.02, 15],
+  [17, 1, 11, 10, 16, 0.02, 15],
+  [17, 2, 10, 10, 16, 0.02, 15],
+  [17, 3, 9,  10, 16, 0.02, 15],
+  [17, 4, 8,  10, 16, 0.02, 15],
+  // 2) Crush ALL >= 19 completely (K=13 then K=14!)
+  [19, 0, 13, 9,  18, 0.05, 15],
+  [19, 1, 12, 9,  18, 0.04, 15],
+  [19, 2, 11, 9,  18, 0.04, 15],
+  [19, 3, 10, 9,  18, 0.04, 15],
+  [19, 4, 9,  9,  18, 0.03, 15],
+  [19, 5, 8,  9,  18, 0.04, 15],
+  [19, 0, 14, 8,  18, 0.35, 15],
+  [19, 1, 13, 8,  18, 0.20, 15],
+  // 3) FAST pl=6 (max 2 views = ~2.2M) ONLY on hc0 <= 8 stubborn 18-move cubes!
+  [18, 6, 7,  8,  17, 0.044, 8],
+  // 4) ALL 18 -> 17 K=13 (full pl=0..5)
+  [18, 0, 13, 9,  17, 0.030, 15],
+  [18, 1, 12, 9,  17, 0.030, 15],
+  [18, 2, 11, 9,  17, 0.030, 15],
+  [18, 3, 10, 9,  17, 0.026, 15],
+  [18, 4, 9,  9,  17, 0.020, 15],
+  [18, 5, 8,  9,  17, 0.026, 15],
+  // 5) ALL 17 -> 16 K=13 (cheap +4.7k/step!)
+  [17, 0, 13, 9,  16, 0.028, 15],
+  [17, 1, 12, 9,  16, 0.028, 15],
+  [17, 2, 11, 9,  16, 0.028, 15],
+  [17, 3, 10, 9,  16, 0.024, 15],
+  [17, 4, 9,  9,  16, 0.018, 15],
+  // 5.5) Finish remaining pl=6 views (vi=2..5) on stubborn hc0 <= 8 18-move cubes!
+  [18, 6, 7,  8,  17, 0.088, 8],
+  // 6) PRECISION K=14 Round-Robin on hc0 <= 8 18-move cubes FIRST!
+  [18, 0, 14, 8,  17, 0.14,  8],
+  [18, 1, 13, 8,  17, 0.14,  8],
+  [18, 0, 14, 8,  17, 0.22,  8],
+  [18, 1, 13, 8,  17, 0.20,  8],
+  [18, 2, 12, 8,  17, 0.14,  8],
+  // 7) Remaining K=14 on ALL 18 -> 17 then 17 -> 16 (sorted by hc0 asc, minP asc)
+  [18, 0, 14, 8,  17, 0.18,  15],
+  [18, 1, 13, 8,  17, 0.16,  15],
+  [18, 2, 12, 8,  17, 0.14,  15],
+  [18, 3, 11, 8,  17, 0.12,  15],
+  [17, 0, 14, 8,  16, 0.20,  15],
+  [17, 1, 13, 8,  16, 0.18,  15],
+  [17, 2, 12, 8,  16, 0.15,  15],
+  // 8) Tiny cheap floor on 16 -> 15
+  [16, 0, 12, 8,  15, 0.02,  15],
+  [16, 1, 11, 8,  15, 0.02,  15],
+  [16, 2, 10, 8,  15, 0.02,  15],
 ];
 
-for (const [minL, pl, d1Max, d2Cap, sL, frac] of SLICES) {
+for (const [minL, pl, d1Max, d2Cap, sL, frac, maxHc] of SLICES) {
   if (cost >= TOTAL_BUDGET) break;
-  const targets = cubes.filter((c) => c.bestLen >= minL);
+  const targets = cubes.filter((c) => c.bestLen >= minL && c.hc0 <= maxHc);
   if (!targets.length) continue;
-  targets.sort((a, b) => b.bestLen - a.bestLen);
+  targets.sort((a, b) => (b.bestLen - a.bestLen) || (a.hc0 - b.hc0) || (a.minP - b.minP));
   const rem = TOTAL_BUDGET - cost;
   const perCube = Math.min(Math.floor(rem / targets.length), Math.floor(TOTAL_BUDGET * frac));
   for (const cx of targets) {
     if (cost >= TOTAL_BUDGET) break;
     if (pl === 5) runPl5(cx, d1Max, d2Cap, sL, perCube);
+    else if (pl === 6) runPl6(cx, d2Cap, sL, perCube);
+    else if (pl === 0 && d1Max >= 12) runPl0Deep(cx, d1Max, d2Cap, sL, perCube);
     else runSlice(cx, pl, d1Max, d2Cap, sL, perCube);
   }
 }
